@@ -22,7 +22,8 @@ Load Testing project.
   footprints via system tools accurately.
 - **REQ-NET-003** **External Disconnect Detection**: With `--url`, the Harness MUST report the external server as
   disconnected, and stop, only after connections were established and two consecutive samples then find none; it MUST
-  NOT report it when `--reopen_closed_connections` is given.
+  NOT report it when `--reopen_closed_connections` is given, nor before the client has started every connection of
+  the run (a ramp-up, a connection rate or the concurrency cap can leave it without a connection for a while).
 - **REQ-NET-004** **Process Exit Reporting**: When the client or the server process exits, the Harness MUST stop and
   report which process exited and its exit status, wording a client that exited with status 0 as the normal end of
   the run and any other exit as a failure.
@@ -63,7 +64,9 @@ Load Testing project.
 - **REQ-CLI-016** **IP Multiplexing**: Client MUST optionally bind outgoing sockets sequentially across `--bind_ips`
   array.
 - **REQ-CLI-017** **Proxy Tunneling Pools**: Client MUST sequentially map outgoing sockets into proxy connections via
-  `--proxy_pool` URIs.
+  `--proxy_pool` URIs. Every entry MUST be validated as an `http://` proxy URI before any connection is opened; an
+  invalid entry MUST end the client and the harness with a configuration error and a non-zero exit status, and no
+  message or log MAY contain the password of an entry.
 - **REQ-CLI-018** **HTTP Query Throughput**: Client MUST actively transmit HTTP GET queries at `--qps_per_connection`
   mathematically bypassing passive holding states.
 - **REQ-CLI-019** **Custom Header Injection**: Client MUST parse and inject arbitrary header hashes recursively into all

@@ -96,6 +96,13 @@ RSpec.describe(HttpLoader::CLI) do
       expect(HttpLoader::Server).to(have_received(:new).with(https: false, bind: TestAddresses.wildcard))
     end
 
+    it 'reports a --bind value that is a network, not an address, as a configuration error', :aggregate_failures do
+      network = "#{TestAddresses.loopback}/8"
+      expect { expect(HttpLoader::CLI.run(['server', "--bind=#{network}"])).to(eq(1)) }
+        .to(output("Configuration Error: invalid argument: --bind=#{network}\n").to_stderr)
+      expect(server).not_to(have_received(:start))
+    end
+
     it 'reports a --bind value that is not an IP address as a configuration error', :aggregate_failures do
       expect { expect(HttpLoader::CLI.run(['server', '--bind=nowhere'])).to(eq(1)) }
         .to(output("Configuration Error: invalid argument: --bind=nowhere\n").to_stderr)

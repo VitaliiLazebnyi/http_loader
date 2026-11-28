@@ -89,6 +89,18 @@ RSpec.describe(HttpLoader::CliArgs) do
       expect { HttpLoader::CliArgs::BindAddress.parse('localhost') }
         .to(raise_error(OptionParser::InvalidArgument, 'invalid argument: localhost'))
     end
+
+    it 'rejects a network: an address with a prefix length' do
+      expect { HttpLoader::CliArgs::BindAddress.parse("#{TestAddresses.loopback}/8") }
+        .to(raise_error(OptionParser::InvalidArgument, "invalid argument: #{TestAddresses.loopback}/8"))
+    end
+
+    it 'rejects a bracketed IPv6 address', :aggregate_failures do
+      ["[#{TestAddresses.ipv6(1)}", "#{TestAddresses.ipv6(1)}]"].each do |value|
+        expect { HttpLoader::CliArgs::BindAddress.parse(value) }
+          .to(raise_error(OptionParser::InvalidArgument, "invalid argument: #{value}"))
+      end
+    end
   end
 
   describe HttpLoader::CliArgs::ClientParser do
@@ -304,13 +316,20 @@ RSpec.describe(HttpLoader::CliArgs) do
         --track_status_codes
         --ramp_up=1
         --bind_ips=#{TestAddresses.ip(1)}
-        --proxy_pool=http://p
         --qps_per_connection=1
         --headers=A:1
         --slowloris_delay=1
         --insecure
       ]
       expect(CliParsing.harness(client_flags + ['--connections_count=5'])).to(eq(connections: 5))
+    end
+
+    it 'records the proxy pool, which the harness checks before it starts the client' do
+      expect(CliParsing.harness(['--proxy_pool=http://p1, p2:81'])).to(eq(proxy_pool: ['http://p1', 'p2:81']))
+    end
+
+    it 'does not merely tolerate --proxy_pool' do
+      expect(HttpLoader::CliArgs::HarnessParser::IGNORED_CLIENT_FLAGS.grep(/proxy/)).to(eq([]))
     end
 
     it 'lists every client-only flag the harness must tolerate' do
@@ -405,7 +424,8 @@ RSpec.describe(HttpLoader::CliArgs) do
           'client_args' => ['--verbose'],
           'export_json' => 'run.json',
           'target_duration' => 0.0,
-          'reopen_closed_connections' => false
+          'reopen_closed_connections' => false,
+          'proxy_pool' => []
         ))
     end
 

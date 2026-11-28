@@ -81,9 +81,12 @@ anyone who can reach that address, without authentication, so bind it only to a 
 ### 3. `http_loader client` (The Asynchronous Initiator)
 
 The client opens every connection with `Net::HTTP.start` inside an `Async` fiber, sends one `GET`, and then keeps the
-connection until `--http_loader_timeout` expires, a request fails or the target closes it. Between requests the
-fiber sleeps. A connection that ends is not opened again unless `--reopen_closed_connections` is given; when every
-connection has ended, the client exits with status 0, also when all of them failed (the errors are in `client.err`).
+connection until `--http_loader_timeout` expires or a request fails. Between requests the fiber sleeps. A close by
+the target does not end the connection by itself: the next ping is sent over a new TCP connection, without a log
+line, and with `--no-ping` the client does not notice the close at all (see `--[no-]ping`). A connection that ends
+is not opened again unless `--reopen_closed_connections` is given; when every connection has ended, the client
+exits with status 0, also when all of them failed (the errors are in `client.err`). Once it has started every
+connection, the client prints `[Client] Every connection has been started.`
 
 ---
 
@@ -94,8 +97,9 @@ connection has ended, the client exits with status 0, also when all of them fail
 value prints `Configuration Error: ...` and exits with status 1.
 
 The harness accepts every client flag and passes its whole command line on to the client. The harness itself only
-checks `--connections_count` and `--target_duration`; an invalid value of another flag makes the client exit, which
-the harness reports as `CLIENT PROCESS DIED` (the reason is in `client.stderr.log`).
+checks `--connections_count`, `--target_duration` and the entries of `--proxy_pool`; an invalid value of another
+flag makes the client exit, which the harness reports as `CLIENT PROCESS DIED` (the reason is in
+`client.stderr.log`).
 
 Flags of the harness and the client:
 
@@ -115,9 +119,12 @@ Flags of the harness and the client:
 - `--verbose` (Flag): Logs the start of the run and the opening, timeout and closing of every connection to
   `client.log`.
 - `--[no-]ping` (Flag): On by default: every connection sends a `HEAD` request every `--ping_period` seconds. With
-  `--no-ping` a connection sends nothing after its first `GET`. Every ping goes over the TCP connection that was
-  opened at the start: the client keeps an idle connection for the longest interval the jitter allows between two
-  requests, plus 60 seconds, before it would replace it.
+  `--no-ping` a connection sends nothing after its first `GET`. As long as the target keeps the connection open,
+  every ping goes over the TCP connection that was opened at the start: the client keeps an idle connection for the
+  longest interval the jitter allows between two requests, plus 60 seconds, before it would replace it. When the
+  target has closed the connection (an idle timeout, or `Connection: close` in its answer), `Net::HTTP` opens a new
+  one for the next ping. The client neither logs nor counts that: `Real Conns` stays up and `client.err` stays
+  empty. To measure how long a target keeps an idle connection, use `--no-ping`.
 - `--ping_period=` (Float): Seconds between two pings of a connection, before jitter. Defaults to `5.0`. Must be
   greater than 0.
 - `--http_loader_timeout=` (Float): Seconds after which the client closes a connection, counted from the moment the
@@ -125,12 +132,18 @@ Flags of the harness and the client:
 - `--bind_ips=` (String): Comma-separated local IP addresses to connect from (e.g. `127.0.0.1,127.0.0.2`).
   Connection number `i` uses address number `i modulo the address count`. An address the host does not have fails
   with `EADDRNOTAVAIL`.
-- `--proxy_pool=` (String): Comma-separated proxy URIs (e.g. `http://proxy1:8080,http://user:pass@proxy2:8080`; the
-  port defaults to 80). Connection number `i` goes through proxy number `i modulo the proxy count`, and none goes
-  to the target directly. The proxies are HTTP proxies, whatever scheme the entry names: a request to an `http://`
-  target is sent to the proxy with the full URL, for an `https://` target `Net::HTTP` asks the proxy for a
-  `CONNECT` tunnel (this case has no test), and credentials are sent as `Proxy-Authorization: Basic`. Without this
-  flag every connection goes to the target directly: the `http_proxy` environment variable is not used.
+- `--proxy_pool=` (String): Comma-separated HTTP proxies, each `[http://][user[:password]@]host[:port]` (e.g.
+  `http://proxy1:8080,http://user:pass@proxy2:8080,[::1]:3128`; the port defaults to 80). Connection number `i`
+  goes through proxy number `i modulo the proxy count`, and none goes to the target directly. A request to an
+  `http://` target is sent to the proxy with the full URL; for an `https://` target `Net::HTTP` asks the proxy for a
+  `CONNECT` tunnel to the host name of the target, which the proxy resolves (the tunnel request is tested, a
+  complete TLS session through a proxy is not). Credentials are sent as `Proxy-Authorization: Basic`. Every entry
+  is read as a URI: a user name or password that contains `@`, `:`, `/` or `%` must be percent-encoded
+  (`p%40ss` for `p@ss`). The client and the harness check every entry before anything is started; an entry that
+  is not a URI, has no host, has a port outside 1 to 65535 or names another scheme (`https://`, `socks5://`: only
+  plain HTTP proxies are supported) ends the command with a `Configuration Error` that names the entry with its
+  password replaced by `***`, and exit status 1. Proxy passwords are not written to any log. Without this flag
+  every connection goes to the target directly: the `http_proxy` environment variable is not used.
 - `--headers=` (String, repeatable): One `Key: Value` header added to every request. Repeat the flag for every
   header (`--headers="X-A: 1" --headers="X-B: 2"`); a value may contain commas. An entry without a colon, with an
   empty name or with a line break is skipped with a warning.
@@ -179,8 +192,9 @@ Flags of the harness only (the client accepts and ignores them):
 }
 ```
 
-Flags of the server: `--https` (serve TLS on `8443` instead of plain HTTP on `8080`) and `--bind=ADDRESS` (an IPv4 or
-IPv6 address to listen on; defaults to `127.0.0.1`).
+Flags of the server: `--https` (serve TLS on `8443` instead of plain HTTP on `8080`) and `--bind=ADDRESS` (one IPv4 or
+IPv6 address to listen on; defaults to `127.0.0.1`; a network such as `127.0.0.1/8` or a bracketed `[::1]` is a
+`Configuration Error`).
 
 ### Log files
 
@@ -194,7 +208,10 @@ installed gem), not in the current directory:
   started.
 
 The client empties `client.log` and `client.err` when it starts, and the harness empties them before it starts the
-client, so the errors the harness counts are those of the current run.
+client, so the errors the harness counts are those of the current run, as long as one run at a time uses the
+installation. The log directory is the same for every run: a second harness or client started from the same
+installation while the first is still running empties and then shares these files, and each harness counts the
+errors of both clients.
 
 ---
 
@@ -368,7 +385,10 @@ ulimit -n 250000
   their peak. Once connections were established and two samples in a row then find none (lapsing from `5` back down
   to `0` and staying there), the harness prints the row of the table and the warning below, and stops. One sample
   without a connection is not enough, and with `--reopen_closed_connections` the check is off (see that flag). The
-  `Time (UTC)` column of the table gives how long the connections survived.
+  check also waits until the client has started every connection (the client says so in `client.stdout.log`): with
+  `--ramp_up`, `--connections_per_second` or `--max_concurrent_connections` and a short `--http_loader_timeout`,
+  the client has no connection between two of them and nothing is wrong. The `Time (UTC)` column of the table gives
+  how long the connections survived.
 
 ```text
 [Harness] ⚠️ EXTERNAL SERVER DISCONNECTED!
@@ -386,9 +406,9 @@ its processes exits. It then says which process exited and how, in the words of 
 ```
 
 The first line is the end of a run without `--reopen_closed_connections` in which every connection ended: each one
-reached `--http_loader_timeout`, was closed by the target or failed (`client.err` tells which), and the client exited
-with status 0. The other two are failures; `client.stderr.log` and `server.err` say why. The exit status of the
-harness itself is 0 in all three cases.
+reached `--http_loader_timeout` or failed (`client.err` lists the failures), and the client exited with status 0.
+The other two are failures; `client.stderr.log` and `server.err` say why. The exit status of the harness itself is
+0 in all three cases.
 
 ### Memory and CPU
 

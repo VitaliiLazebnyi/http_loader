@@ -156,6 +156,57 @@ RSpec.describe(HttpLoader, type: :integration) do
     end
   end
 
+  describe 'External target: short-lived connections opened over a ramp-up (BUG-NET-006)' do
+    let(:target) { LoopbackServer.new }
+
+    after { target.stop }
+
+    # The connections last 3 seconds and start 8 seconds apart, so the client has none for several samples.
+    it 'keeps running between two connections, until the client has finished', :aggregate_failures do
+      out, _err, status = IntegrationRun.run(
+        [
+          'harness',
+          '--connections_count=2',
+          "--url=#{target.url}",
+          '--ramp_up=16',
+          '--http_loader_timeout=3.0',
+          '--no-ping',
+          '--jitter=0',
+          '--target_duration=40.0'
+        ]
+      )
+      expect(status.exitstatus).to(eq(0))
+      expect(out.include?('EXTERNAL SERVER DISCONNECTED')).to(be(false))
+      expect(out).to(match(/^\[Harness\] Client finished its run \(pid \d+ exit 0\)\.$/))
+      expect(target.request_lines).to(eq(['GET / HTTP/1.1'] * 2))
+    end
+  end
+
+  describe 'An invalid proxy pool (BUG-CLI-006)' do
+    let(:flags) { %w[--connections_count=1 --url=http://localhost:8080 --proxy_pool=u:hunter2@proxy.test,http://] }
+    let(:error) { "Configuration Error: Invalid --proxy_pool entry \"http://\": it has no host\n" }
+
+    it 'stops the client before it connects, with exit status 1 and a message', :aggregate_failures do
+      out, err, status = IntegrationRun.run(['client'] + flags)
+      expect([out, err, status.exitstatus]).to(eq(['', error, 1]))
+      expect(File.exist?(File.join(IntegrationRun::LOG_DIR, 'client.err'))).to(be(false))
+    end
+
+    it 'stops the harness before it starts a client, with exit status 1 and a message' do
+      out, err, status = IntegrationRun.run(['harness'] + flags)
+      expect([out, err, status.exitstatus]).to(eq(['', error, 1]))
+    end
+
+    it 'never shows the password of the entry it names' do
+      _out, err, = IntegrationRun.run(['client', '--proxy_pool=u:hunter2@proxy.test:0'])
+      expect(err.strip)
+        .to(eq(
+              'Configuration Error: Invalid --proxy_pool entry "u:***@proxy.test:0": its port is not between ' \
+                '1 and 65535'
+            ))
+    end
+  end
+
   describe 'Pings further apart than the idle timeout of Net::HTTP (BUG-NET-004)' do
     let(:target) { LoopbackServer.new }
 

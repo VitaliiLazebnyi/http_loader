@@ -10,7 +10,27 @@ RSpec.describe(HttpLoader::Harness::Config) do
     expect(HttpLoader::Harness::Config.new(connections: 1).reopen_closed_connections).to(be(false))
   end
 
+  it 'has no proxy pool unless given one' do
+    expect(HttpLoader::Harness::Config.new(connections: 1).proxy_pool).to(eq([]))
+  end
+
   describe '#validate' do
+    it 'accepts a valid proxy pool' do
+      expect { ConfigFactory.harness(proxy_pool: ['http://u:p@proxy.test:8080', 'proxy.test']).validate }
+        .not_to(raise_error)
+    end
+
+    it 'rejects an invalid proxy entry, naming it without its password' do
+      expect { ConfigFactory.harness(proxy_pool: ['proxy.test', 'socks5://u:hunter2@proxy.test']).validate }
+        .to(
+          raise_error(
+            ArgumentError,
+            'Invalid --proxy_pool entry "socks5://u:***@proxy.test": only HTTP proxies are supported (http://), ' \
+              'not socks5://'
+          )
+        )
+    end
+
     it 'accepts a well-formed configuration without raising' do
       expect { ConfigFactory.harness.validate }
         .not_to(raise_error)

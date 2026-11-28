@@ -63,6 +63,24 @@ RSpec.describe(HttpLoader::Harness::ProcessManager) do
     end
   end
 
+  describe '#client_started_all?' do
+    # The standard output of the client, as the harness redirects it into its log directory.
+    let(:output) { File.join(Dir.mktmpdir('process-manager'), 'client.stdout.log') }
+
+    before { manager.instance_variable_set(:@log_dir, File.dirname(output)) }
+
+    after { FileUtils.remove_entry(File.dirname(output)) }
+
+    it 'is false before the client has written anything' do
+      expect(manager.client_started_all?).to(be(false))
+    end
+
+    it 'is true once the client has said so in the file its standard output goes to' do
+      File.write(output, "[Client] Starting 12 connections\n[Client] Every connection has been started.\n")
+      expect(manager.client_started_all?).to(be(true))
+    end
+  end
+
   describe '.dead?' do
     it 'is false for a nil (not started) pid' do
       expect(HttpLoader::Harness::ProcessManager.dead?(nil)).to(be(false))

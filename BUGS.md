@@ -33,7 +33,9 @@ alphanumeric BUG ID logically linked to its original Architectural Requirement (
   request reopened the TCP connection: `Net::HTTP` closes a connection idle for longer than its `keep_alive_timeout`
   (default 2 s) and connects again, so with the default `--ping_period=5` most pings replaced the connection instead
   of keeping it alive. The client now sets that timeout to the longest interval the jitter allows between two
-  requests plus 60 seconds, and every ping goes over the connection opened at the start.
+  requests plus 60 seconds, and every ping goes over the connection opened at the start as long as the target keeps
+  that connection open. After a close by the target, `Net::HTTP` still opens a new connection for the next ping,
+  silently; the README says so under `--[no-]ping`.
 - **BUG-CLI-005 (REQ-CLI-017)** — `--proxy_pool` had no effect: `Net::HTTP` ignores a proxy address while it takes
   its proxy from the environment, so the client connected to the target directly, or through the proxy of
   `http_proxy`. The client now turns the environment proxies off; connection `i` goes through proxy
@@ -42,6 +44,24 @@ alphanumeric BUG ID logically linked to its original Architectural Requirement (
   it read the file before the new client had emptied it, and kept the counts, so the `BOTTLENECK ACTIVE` line and the
   `errors` of `--export_json` of a clean run reported the errors of the run before it. The harness now empties
   `client.log` and `client.err` before it starts the client.
+
+- **BUG-CLI-006 (REQ-CLI-017)** — The entries of `--proxy_pool` were read by a regular expression that rejected
+  almost nothing: `user:p@ss@proxy:8080` became the host `ss`, `http://` the host `http`, `[::1]:3128` the host `[`,
+  a port like `80a80` became 80, and `https://` or `socks5://` proxies were spoken to in cleartext HTTP. Entries were
+  parsed per connection, so a bad one was not a configuration error: the client exited 0 and wrote the entry,
+  password included, to `client.err` at every attempt. For an HTTPS target the `CONNECT` request named an address
+  the client had resolved instead of the host name. The entries are now read as URIs (credentials are
+  percent-decoded) and checked once, by the client and by the harness, before anything is started; an invalid one
+  is a `Configuration Error` (exit status 1) that shows `***` for the password; only `http://` proxies are
+  accepted; and the proxy gets the host name of the target.
+- **BUG-NET-006 (REQ-NET-003)** — The harness still reported a healthy external run as `EXTERNAL SERVER
+  DISCONNECTED` when connections were opened over time and lived for less than the gap between two of them
+  (`--ramp_up=36 --http_loader_timeout=1`): two samples in a row found none while the client had most of its
+  connections yet to open. The client now says when it has started every connection, and the harness does not
+  report a disconnect before that.
+- **BUG-SRV-003 (REQ-SRV-003)** — `http_loader server --bind` accepted a network (`127.0.0.1/8`) or a bracketed
+  address (`[::1]`) and then died with a backtrace when it tried to listen on it. Both are now a
+  `Configuration Error`.
 
 See `CHANGELOG.md` for the full list of fixes.
 

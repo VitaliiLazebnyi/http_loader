@@ -20,7 +20,7 @@ RSpec.describe(HttpLoader::Harness) do
     allow($stdout).to(receive(:print))
     allow(pm).to(receive(:spawn_processes))
     allow(pm).to(receive(:cleanup))
-    allow(pm).to(receive(:ended_process).and_return(nil))
+    allow(pm).to(receive_messages(ended_process: nil, client_started_all?: true))
     allow(telemetry).to(receive(:export))
     allow(telemetry).to(receive(:report_bottlenecks))
   end
@@ -261,6 +261,14 @@ RSpec.describe(HttpLoader::Harness) do
       expect(Array.new(3) { harness.__send__(:tick_failed?) }).to(eq([false, false, true]))
     end
 
+    context 'when the client has connections yet to start (a ramp-up with short-lived connections)' do
+      it 'goes on, and ends once the client has started them all and still has none' do
+        allow(pm).to(receive(:client_started_all?).and_return(false, false, true))
+        allow(harness).to(receive(:extract_client_stats).and_return([1, stats], *([[0, stats]] * 4)))
+        expect(Array.new(5) { harness.__send__(:tick_failed?) }).to(eq([false, false, false, false, true]))
+      end
+    end
+
     context 'when the client reopens closed connections' do
       let(:config) do
         HttpLoader::Harness::Config.new(
@@ -319,6 +327,20 @@ RSpec.describe(HttpLoader::Harness) do
       [1, 0, 0, 0].each { |sample| telemetry.observe(sample) }
       expect { expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(true)) }
         .to(output(/EXTERNAL SERVER DISCONNECTED/).to_stdout)
+    end
+
+    it 'is false while the client has connections yet to start' do
+      allow(pm).to(receive(:client_started_all?).and_return(false))
+      [1, 0, 0].each { |sample| telemetry.observe(sample) }
+      expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
+    end
+
+    it 'does not ask the client about its connections before two samples found none', :aggregate_failures do
+      [[0, 0], [1, 0]].each do |samples|
+        samples.each { |sample| telemetry.observe(sample) }
+        harness.__send__(:missing_socket?, 0, StatsFactory.stats)
+      end
+      expect(pm).not_to(have_received(:client_started_all?))
     end
 
     it 'is false while connections are still active' do

@@ -269,12 +269,37 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
       end
     end
 
-    context 'with a proxy entry that cannot be parsed' do
-      let(:overrides) { { proxy_pool: ['@'] } }
+    context 'with percent-encoded proxy credentials' do
+      let(:overrides) { { proxy_pool: ['http://u:p%40ss@proxy.com'] } }
 
-      it 'raises a clear error naming it' do
-        expect { manager.http_opts_for(0, {}) }
-          .to(raise_error(ArgumentError, 'Invalid --proxy_pool entry: "@"'))
+      it('decodes them') { expect(manager.http_opts_for(0, {}).fetch(:proxy_pass)).to(eq('p@ss')) }
+    end
+  end
+
+  describe 'an invalid proxy pool' do
+    let(:overrides) { { proxy_pool: ['http://proxy.com', 'u:hunter2@proxy.com:0'] } }
+
+    it 'is rejected when the manager is built, before any connection, without showing the password' do
+      expect { manager }
+        .to(raise_error(ArgumentError, /\AInvalid --proxy_pool entry "u:\*\*\*@proxy\.com:0": its port is not/))
+    end
+  end
+
+  describe 'the address a connection goes to' do
+    before do
+      allow(HttpLoader::Client::TargetManager).to(receive(:resolve_ip).and_return(TestAddresses.ip(9)))
+    end
+
+    it 'is the resolved address of the target' do
+      expect(first_args.fetch(:ipaddr)).to(eq(TestAddresses.ip(9)))
+    end
+
+    context 'with a proxy pool' do
+      let(:overrides) { { proxy_pool: ['http://proxy.com'] } }
+
+      it 'is left to the proxy, which gets the host name', :aggregate_failures do
+        expect(first_args.fetch(:ipaddr).nil?).to(be(true))
+        expect(HttpLoader::Client::TargetManager).not_to(have_received(:resolve_ip))
       end
     end
   end

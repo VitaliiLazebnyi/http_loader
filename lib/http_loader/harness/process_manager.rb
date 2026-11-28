@@ -8,6 +8,7 @@ require 'rbconfig'
 require 'shellwords'
 require 'socket'
 require 'sorbet-runtime'
+require_relative 'client_output'
 require_relative 'error_tally'
 require_relative 'process_control'
 require_relative 'process_exit'
@@ -103,6 +104,14 @@ module HttpLoader
         spawn_client
       end
 
+      # Whether the client has started every connection of the run (see ClientOutput.all_started?).
+      #
+      # @return [Boolean] true once the client has reported it
+      sig { returns(T::Boolean) }
+      def client_started_all?
+        ClientOutput.all_started?(@log_dir)
+      end
+
       # Sweeps and securely terminates attached children, escalating SIGINT -> SIGKILL
       # and reaping each child so no zombies or leaked sockets/threads survive the harness.
       #
@@ -148,7 +157,7 @@ module HttpLoader
       def spawn_client
         client_args = @config.client_args
         extra = client_args.empty? ? ["--connections_count=#{@config.connections}"] : client_args
-        @pids[:client] = spawn_child(['client'] + extra, 'client.stdout.log', 'client.stderr.log')
+        @pids[:client] = spawn_child(['client'] + extra, ClientOutput::FILE, 'client.stderr.log')
         puts("[Harness] Started client with PID #{client_pid}")
       end
 

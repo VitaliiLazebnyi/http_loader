@@ -154,14 +154,16 @@ module HttpLoader
 
     # Whether every connection to the external targets stayed dropped, after some were established, for
     # DISCONNECT_SAMPLES samples in a row. Never with `--reopen_closed_connections`: the client then reopens
-    # every connection that closes, so having none for a while is part of the run.
+    # every connection that closes, so having none for a while is part of the run. And never before the client
+    # has started every connection: during a ramp-up, short-lived connections leave gaps between them.
     #
     # @return [Boolean] true when the external server disconnected
     sig { returns(T::Boolean) }
     def external_disconnect?
       return false if @config.target_urls.none? || @config.reopen_closed_connections
 
-      @telemetry.peak_connections.positive? && @telemetry.idle_samples >= DISCONNECT_SAMPLES
+      @telemetry.peak_connections.positive? && @telemetry.idle_samples >= DISCONNECT_SAMPLES &&
+        @pm.client_started_all?
     end
   end
 end

@@ -31,13 +31,20 @@ module HttpLoader
     module BindAddress
       extend T::Sig
 
+      # What IPAddr accepts beyond a single address, none of which a socket can be bound to: the prefix length
+      # or mask of a network (`127.0.0.1/8`) and a bracketed IPv6 address (`[::1]`).
+      NOT_AN_ADDRESS = %r{[/\[\]]}
+      private_constant :NOT_AN_ADDRESS
+
       # Checks the address a server is told to listen on.
       #
       # @param raw [String] the flag value
       # @return [String] the IPv4 or IPv6 address, as given
-      # @raise [OptionParser::InvalidArgument] if the value is not an IP address
+      # @raise [OptionParser::InvalidArgument] if the value is not a single IP address
       sig { params(raw: String).returns(String) }
       def self.parse(raw)
+        raise(IPAddr::InvalidAddressError) if raw.match?(NOT_AN_ADDRESS)
+
         IPAddr.new(raw)
         raw
       rescue IPAddr::Error
@@ -204,7 +211,8 @@ module HttpLoader
           target_urls: [].freeze,
           export_json: nil,
           target_duration: 0.0,
-          reopen_closed_connections: false
+          reopen_closed_connections: false,
+          proxy_pool: [].freeze
         }.freeze,
         T::Hash[Symbol, Object]
       )
@@ -220,7 +228,8 @@ module HttpLoader
             client_args: T::Array[String],
             export_json: T.nilable(String),
             target_duration: Float,
-            reopen_closed_connections: T::Boolean
+            reopen_closed_connections: T::Boolean,
+            proxy_pool: T::Array[String]
           }
         end
       private_constant :Values
@@ -414,7 +423,8 @@ module HttpLoader
         [
           [:export_json, '--export_json=FILE', nil, 'Write the JSON run report to FILE'],
           [:target_duration, '--target_duration=S', Float, 'Stop after S seconds'],
-          [:reopen_closed_connections, '--reopen_closed_connections', nil, 'Reopen closed connections']
+          [:reopen_closed_connections, '--reopen_closed_connections', nil, 'Reopen closed connections'],
+          [:proxy_pool, '--proxy_pool=U', List, 'Comma-separated proxy URIs']
         ].freeze,
         T::Array[Flag]
       )
@@ -438,7 +448,6 @@ module HttpLoader
         --track_status_codes
         --ramp_up=S
         --bind_ips=IPS
-        --proxy_pool=U
         --qps_per_connection=R
         --headers=LIST
         --slowloris_delay=S

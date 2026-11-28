@@ -35,6 +35,17 @@ All notable changes to this project are documented in this file. The format is b
   default, example and sample output now states what the code does; claims without a measurement behind them are
   gone. The defects found on the way (`--proxy_pool` was not applied, pings more than 2 seconds apart reopened the
   connection, error counts could include the previous run) are fixed; see Fixed.
+- **`--proxy_pool` entries are validated, and only `http://` proxies are accepted.** An entry is read as a URI
+  (`[http://][user[:password]@]host[:port]`, IPv6 addresses in brackets) and its user name and password are
+  percent-decoded, so `p%40ss` is the password `p@ss`; a password with a raw `@`, `:` or `/` is no longer guessed
+  at. The client and the harness check every entry before anything is started: an entry that is not a URI, has no
+  host, has a port outside 1 to 65535 or names `https://`, `socks5://` or another scheme now ends the command with a
+  `Configuration Error` and exit status 1. Such entries were used as plain HTTP proxies, or as some other host,
+  before.
+- **Through a proxy, the client leaves the name resolution of the target to the proxy**: the `CONNECT` request of an
+  `https://` target carries the host name, not an address resolved on the client.
+- The client prints `[Client] Every connection has been started.` on its standard output once it has started the
+  last connection; the harness reads it from `logs/client.stdout.log` (see Fixed).
 - **The client takes no proxy from the environment.** `Net::HTTP` used the proxy of the `http_proxy` environment
   variable for every target that is not a loopback one, with or without `--proxy_pool`. The connections now go
   through the proxies of `--proxy_pool`, or directly. A run that relied on `http_proxy` needs
@@ -66,9 +77,10 @@ All notable changes to this project are documented in this file. The format is b
   0.76.2, and the pinned `ruby/setup-ruby`, `github/codeql-action` and `zizmorcore/zizmor-action` SHAs.
 - Dependencies updated again (2026-11-29): rack 3.2.9, json 3.2.0, sorbet and sorbet-runtime 0.6.13729, rubocop
   1.93.0, rubocop-ast 1.54.0, rubocop-rspec 3.11.0, rubocop-yard 1.4.0, yard 0.9.46, kramdown 2.6.1, flay 2.14.5,
-  flog 4.10.0, parser 3.3.14.0, the dry-rb patch releases, the `ruby:4.0.9` base image digest, markdownlint-cli2
-  0.24.1, typos 1.52.2, and the pinned `step-security/harden-runner`, `ruby/setup-ruby` and
-  `actions/dependency-review-action` SHAs.
+  flog 4.10.0, parser 3.3.14.0 (mutation testing therefore runs on Ruby 3.3.14), the dry-rb patch releases,
+  markdownlint-cli2 0.24.1, typos 1.52.2, and the pinned `step-security/harden-runner`, `ruby/setup-ruby` and
+  `actions/dependency-review-action` SHAs. The Docker image is built on `ruby:4.0.10`: the `ruby:4.0.9` image is no
+  longer rebuilt with Debian's security updates.
 - The code meets Reek's default configuration (every detector, default limits), Flay's default mass (16) and a Flog
   limit of 20 per method, as the sibling gems do. The public API changed with it:
   - `Server.new(https:)` chooses HTTPS (on 8443) or plain HTTP (on 8080), and `Server#start` takes no arguments.
@@ -93,6 +105,19 @@ All notable changes to this project are documented in this file. The format is b
 - **`--proxy_pool` was not applied**: the client connected to the target directly. `Net::HTTP` ignores a proxy
   address while it takes its proxy from the environment. Connection `i` now goes through proxy
   `i modulo the proxy count`.
+- **A bad `--proxy_pool` entry went unnoticed and could put a proxy password into `logs/client.err`**: entries were
+  parsed per connection, so the client logged `Invalid --proxy_pool entry` with the whole entry at every attempt
+  and still exited 0. The entries are checked once, before the start (see Changed), and no message shows a
+  password.
+- **The harness reported `EXTERNAL SERVER DISCONNECTED!` during a ramp-up of short-lived connections**
+  (`--ramp_up` or `--connections_per_second` with a short `--http_loader_timeout`): two samples in a row found no
+  connection while the client still had connections to open. The harness now waits until the client has started
+  every connection before it takes "no connection" for a disconnect.
+- `http_loader server --bind=127.0.0.1/8` (a network) and `--bind=[::1]` (brackets) passed the validation and ended
+  in a backtrace; both are now a `Configuration Error`.
+- The README said that every ping uses the connection opened at the start and that a close by the target ends the
+  connection. When the target closes the connection, `Net::HTTP` opens a new one for the next ping, silently; the
+  README and `BUGS.md` now say so. They also say that two runs from one installation share the client logs.
 - **The harness reported the errors of the previous run**: it read `logs/client.err` before the new client had
   emptied it and kept the counts, in the `BOTTLENECK ACTIVE` line and in the `errors` of `--export_json`. It now
   empties the client logs before it starts the client.
