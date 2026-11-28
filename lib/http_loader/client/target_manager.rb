@@ -7,6 +7,7 @@ require 'openssl'
 require 'socket'
 require 'sorbet-runtime'
 require 'uri'
+require_relative 'pacing'
 
 # Primary namespace for the load testing framework.
 module HttpLoader
@@ -48,6 +49,11 @@ module HttpLoader
       TargetList = T.type_alias { T::Array[Target] }
       private_constant :TargetList
 
+      # Seconds a connection may stay idle beyond the longest interval between two of its requests before Net::HTTP
+      # replaces it. The slack covers a request sent late by a busy reactor.
+      KEEP_ALIVE_SLACK = 60.0
+      private_constant :KEEP_ALIVE_SLACK
+
       # Matches `[scheme://][user[:pass]@]host[:port]` tolerantly, including credentialed
       # proxies that `URI.parse` rejects under the bundled `uri` gem.
       PROXY_RE = %r{\A(?:\w+://)?(?:(?<user>[^:@/]+)(?::(?<pass>[^@/]*))?@)?(?<host>[^:/@]+)(?::(?<port>\d+))?}
@@ -84,13 +90,15 @@ module HttpLoader
         nil
       end
 
-      # The TLS options of an HTTPS target, which accept any certificate; none for plain HTTP.
+      # The TLS options of an HTTPS target; none for plain HTTP.
       #
       # @param uri [URI::Generic] the target
+      # @param verify_mode [Integer] how to verify the certificate of the target: OpenSSL::SSL::VERIFY_PEER, or
+      #   VERIFY_NONE to accept any certificate
       # @return [Hash{Symbol => Object}] the TLS options
-      sig { params(uri: URI::Generic).returns(HttpArgs) }
-      def self.secure_opts(uri)
-        uri.scheme == 'https' ? { use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_NONE } : {}
+      sig { params(uri: URI::Generic, verify_mode: Integer).returns(HttpArgs) }
+      def self.secure_opts(uri, verify_mode)
+        uri.scheme == 'https' ? { use_ssl: true, verify_mode: verify_mode } : {}
       end
 
       # The element of a non-empty list for a worker, round-robin.
@@ -178,19 +186,42 @@ module HttpLoader
         (urls.empty? ? [nil] : urls).map { |url| target(parse_uri(url)) }
       end
 
-      # The resolved endpoint of a URI: its address, read timeout and TLS options. Net::HTTP never retries a
-      # request on its own (`max_retries: 0`), so every request the tool counts is sent once.
+      # The resolved endpoint of a URI: its address, read timeout and TLS options, plus the options of every
+      # target.
       #
       # @param uri [URI::Generic] the target
       # @return [Target] the endpoint
       sig { params(uri: URI::Generic).returns(Target) }
       def target(uri)
         timeout = @config.read_timeout
-        args = T.let(
-          { read_timeout: (timeout if timeout > 0.0), max_retries: 0, ipaddr: TargetManager.resolve_ip(uri) },
-          HttpArgs
+        args = T.let({ read_timeout: (timeout if timeout > 0.0), ipaddr: TargetManager.resolve_ip(uri) }, HttpArgs)
+        Target.new(
+          uri: uri,
+          http_args: args.merge(session_opts, TargetManager.secure_opts(uri, @config.tls_verify_mode))
         )
-        Target.new(uri: uri, http_args: args.merge(TargetManager.secure_opts(uri)))
+      end
+
+      # The options every connection starts with, whatever its target:
+      # - Net::HTTP never retries a request on its own (`max_retries: 0`), so every request the tool counts is sent
+      #   once;
+      # - it keeps an idle connection open for longer than the longest interval between two requests. Its default
+      #   of 2 seconds made it close the connection and open a new one before every ping that came later;
+      # - it takes no proxy from the environment (`http_proxy`): the connections go where the flags say, directly
+      #   or through `--proxy_pool`.
+      #
+      # @return [Hash{Symbol => Object}] the options
+      sig { returns(HttpArgs) }
+      def session_opts
+        { max_retries: 0, keep_alive_timeout: keep_alive_timeout, proxy_from_env: false }
+      end
+
+      # How long Net::HTTP keeps an idle connection open: the longest interval the jitter can put between two
+      # requests (pings, or the requests of a QPS rate), plus KEEP_ALIVE_SLACK.
+      #
+      # @return [Float] the seconds
+      sig { returns(Float) }
+      def keep_alive_timeout
+        Pacing.longest_interval(@config.request_interval, @config.jitter) + KEEP_ALIVE_SLACK
       end
 
       # Resolves unmapped domain string patterns against standardized URI protocol libraries.

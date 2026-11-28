@@ -20,6 +20,12 @@ Load Testing project.
   boundaries without blocking the main Thread loop.
 - **REQ-NET-002** **Deterministic Telemetry API**: The Harness wrapper MUST natively harvest connection and CPU
   footprints via system tools accurately.
+- **REQ-NET-003** **External Disconnect Detection**: With `--url`, the Harness MUST report the external server as
+  disconnected, and stop, only after connections were established and two consecutive samples then find none; it MUST
+  NOT report it when `--reopen_closed_connections` is given.
+- **REQ-NET-004** **Process Exit Reporting**: When the client or the server process exits, the Harness MUST stop and
+  report which process exited and its exit status, wording a client that exited with status 0 as the normal end of
+  the run and any other exit as a failure.
 - **REQ-SRV-001** **Graceful Disconnect Processing**: Server payloads terminating via `Errno::EPIPE` MUST drop
   connections mutely without corrupting process memory or stacktracing.
 
@@ -74,3 +80,8 @@ Load Testing project.
   transparently adapting socket behaviors and port defaults.
 - **REQ-SRV-002** **Strict Log Centralization**: All subsystem logging streams (standard output and error outputs
   mapping respectively) MUST strictly be aggregated reliably exactly into absolute `./logs/` folder structures natively.
+- **REQ-CLI-025** **TLS Certificate Verification**: Client MUST verify the TLS certificate (and its host name) of every
+  `https://` target given with `--url`, unless `--insecure` is given; it MUST NOT verify the self-signed certificate
+  of the bundled local server.
+- **REQ-SRV-003** **Loopback Binding**: Server MUST listen on the loopback interface only, unless `--bind` names
+  another IP address.

@@ -82,13 +82,24 @@ RSpec.describe(HttpLoader::CLI) do
   describe '.run server' do
     it 'serves plain HTTP by default and exits 0', :aggregate_failures do
       expect(HttpLoader::CLI.run(['server'])).to(eq(0))
-      expect(HttpLoader::Server).to(have_received(:new).with(https: false))
+      expect(HttpLoader::Server).to(have_received(:new).with(https: false, bind: TestAddresses.loopback))
       expect(server).to(have_received(:start))
     end
 
     it 'serves HTTPS with --https' do
       HttpLoader::CLI.run(['server', '--https'])
-      expect(HttpLoader::Server).to(have_received(:new).with(https: true))
+      expect(HttpLoader::Server).to(have_received(:new).with(https: true, bind: TestAddresses.loopback))
+    end
+
+    it 'listens on the address given with --bind' do
+      HttpLoader::CLI.run(['server', "--bind=#{TestAddresses.wildcard}"])
+      expect(HttpLoader::Server).to(have_received(:new).with(https: false, bind: TestAddresses.wildcard))
+    end
+
+    it 'reports a --bind value that is not an IP address as a configuration error', :aggregate_failures do
+      expect { expect(HttpLoader::CLI.run(['server', '--bind=nowhere'])).to(eq(1)) }
+        .to(output("Configuration Error: invalid argument: --bind=nowhere\n").to_stderr)
+      expect(server).not_to(have_received(:start))
     end
 
     it 'names the subcommand in its usage banner and describes --https', :aggregate_failures do

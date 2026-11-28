@@ -3,6 +3,7 @@
 
 # Copyright (c) 2026 Vitalii Lazebnyi
 
+require 'fileutils'
 require 'sorbet-runtime'
 
 # Primary namespace for the load testing framework.
@@ -50,6 +51,20 @@ module HttpLoader
       def self.complete_lines(data)
         last_newline = data.rindex("\n")
         data[..last_newline] if last_newline
+      end
+
+      # Empties the client logs, creating them if needed. Done before a client is started, so that the counts of
+      # a run never include the lines the run before it left there.
+      #
+      # @param log_dir [String] the directory of the client logs
+      # @return [void]
+      sig { params(log_dir: String).void }
+      def self.clear(log_dir)
+        LOGS.each do |name|
+          path = File.join(log_dir, name)
+          FileUtils.touch(path)
+          File.truncate(path, 0)
+        end
       end
 
       # The byte offset read up to in every client log. A static type, checked by `srb tc`.

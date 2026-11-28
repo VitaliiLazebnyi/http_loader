@@ -116,6 +116,30 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
       expect(first_args.fetch(:max_retries)).to(eq(0))
     end
 
+    it 'takes no proxy from the environment' do
+      expect(first_args.fetch(:proxy_from_env)).to(be(false))
+    end
+
+    it 'keeps an idle connection for the longest default ping interval (5 s, doubled by the jitter) and 60 s more' do
+      expect(first_args.fetch(:keep_alive_timeout)).to(eq(70.0))
+    end
+
+    context 'with a ping period and no jitter' do
+      let(:overrides) { { ping_period: 3.0, jitter: 0.0 } }
+
+      it('keeps an idle connection for the period and 60 s more') do
+        expect(first_args.fetch(:keep_alive_timeout)).to(eq(63.0))
+      end
+    end
+
+    context 'with a QPS rate' do
+      let(:overrides) { { qps_per_connection: 4, jitter: 1.0 } }
+
+      it('keeps an idle connection for the longest interval between two requests and 60 s more') do
+        expect(first_args.fetch(:keep_alive_timeout)).to(eq(60.5))
+      end
+    end
+
     it 'leaves a plain HTTP context without SSL options', :aggregate_failures do
       expect(first_args.key?(:use_ssl)).to(be(false))
       expect(first_args.key?(:verify_mode)).to(be(false))
@@ -136,7 +160,25 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
     context 'with an HTTPS target' do
       let(:overrides) { { target_urls: ['https://secure'] } }
 
+      it 'adds SSL options that verify the certificate', :aggregate_failures do
+        expect(first_args.fetch(:use_ssl)).to(be(true))
+        expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_PEER))
+      end
+    end
+
+    context 'with an HTTPS target and --insecure' do
+      let(:overrides) { { target_urls: ['https://secure'], insecure: true } }
+
       it 'adds SSL options with verification disabled', :aggregate_failures do
+        expect(first_args.fetch(:use_ssl)).to(be(true))
+        expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_NONE))
+      end
+    end
+
+    context 'with the bundled local HTTPS server' do
+      let(:overrides) { { target_urls: [], use_https: true } }
+
+      it 'adds SSL options that accept its self-signed certificate', :aggregate_failures do
         expect(first_args.fetch(:use_ssl)).to(be(true))
         expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_NONE))
       end

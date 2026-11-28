@@ -31,33 +31,35 @@ RSpec.describe(HttpLoader::Harness::ProcessManager) do
     end
   end
 
-  describe '#missing_process?' do
-    before { allow(HttpLoader::Harness::ProcessControl).to(receive(:dead?).and_return(false)) }
+  describe '#ended_process' do
+    let(:client_exit) { HttpLoader::Harness::ProcessExit.new(role: :client, success: true, detail: 'pid 20 exit 0') }
 
-    it 'is false when neither tracked pid is set' do
-      expect(manager.missing_process?).to(be(false))
+    before { allow(HttpLoader::Harness::ProcessExit).to(receive(:collect).and_return(nil)) }
+
+    it 'is nil, collecting nothing, when no child was started', :aggregate_failures do
+      expect(manager.ended_process.nil?).to(be(true))
+      expect(HttpLoader::Harness::ProcessExit).not_to(have_received(:collect))
     end
 
-    it 'is false while both tracked processes are alive' do
+    it 'is nil while both children are running, and keeps their pids', :aggregate_failures do
       pids.merge!(server: 10, client: 20)
-      expect(manager.missing_process?).to(be(false))
+      expect(manager.ended_process.nil?).to(be(true))
+      expect([manager.server_pid, manager.client_pid]).to(eq([10, 20]))
     end
 
-    it 'is true when the client pid is set and dead' do
-      pids[:client] = 20
-      allow(HttpLoader::Harness::ProcessControl).to(receive(:dead?).with(20).and_return(true))
-      expect(manager.missing_process?).to(be(true))
+    it 'returns the exit of the client and forgets only its pid', :aggregate_failures do
+      pids.merge!(server: 10, client: 20)
+      allow(HttpLoader::Harness::ProcessExit).to(receive(:collect).with(:client, 20).and_return(client_exit))
+      expect(manager.ended_process).to(be(client_exit))
+      expect([manager.server_pid, manager.client_pid]).to(eq([10, nil]))
     end
 
-    it 'is true when the server pid is set and dead even though the client pid is unset' do
-      pids[:server] = 10
-      allow(HttpLoader::Harness::ProcessControl).to(receive(:dead?).with(10).and_return(true))
-      expect(manager.missing_process?).to(be(true))
-    end
-
-    it 'does not probe a nil pid (guards dead? behind the presence check)' do
-      manager.missing_process?
-      expect(HttpLoader::Harness::ProcessControl).not_to(have_received(:dead?))
+    it 'returns one exit per call when both children exited, collecting each once', :aggregate_failures do
+      pids.merge!(server: 10, client: 20)
+      server_exit = HttpLoader::Harness::ProcessExit.new(role: :server, success: false, detail: 'pid 10 exit 1')
+      allow(HttpLoader::Harness::ProcessExit).to(receive(:collect).and_return(server_exit, client_exit))
+      expect(Array.new(3) { manager.ended_process }).to(eq([server_exit, client_exit, nil]))
+      expect(HttpLoader::Harness::ProcessExit).to(have_received(:collect).twice)
     end
   end
 
@@ -77,7 +79,8 @@ RSpec.describe(HttpLoader::Harness::ProcessManager) do
     let(:calls) { [] }
 
     before do
-      allow(FileUtils).to(receive(:mkdir_p))
+      allow(FileUtils).to(receive(:mkdir_p) { calls << :mkdir })
+      allow(HttpLoader::Harness::ErrorTally).to(receive(:clear) { calls << :clear })
       allow(manager).to(receive(:spawn_server) { calls << :server })
       allow(manager).to(receive(:spawn_client) { calls << :client })
       manager.spawn_processes
@@ -87,12 +90,18 @@ RSpec.describe(HttpLoader::Harness::ProcessManager) do
       expect(FileUtils).to(have_received(:mkdir_p).with(manager.instance_variable_get(:@log_dir)))
     end
 
-    it('spawns only the client when target URLs are configured') { expect(calls).to(eq([:client])) }
+    it 'empties the client logs of that directory, so that the errors of an earlier run are not counted' do
+      expect(HttpLoader::Harness::ErrorTally).to(have_received(:clear).with(manager.instance_variable_get(:@log_dir)))
+    end
+
+    it('creates the directory, then empties the logs, then spawns') { expect(calls).to(eq(%i[mkdir clear client])) }
+
+    it('spawns only the client when target URLs are configured') { expect(calls.last(2)).to(eq(%i[clear client])) }
 
     context 'when no target URLs are configured' do
       let(:overrides) { { target_urls: [] } }
 
-      it('spawns the server before the client') { expect(calls).to(eq(%i[server client])) }
+      it('spawns the server before the client') { expect(calls.last(2)).to(eq(%i[server client])) }
     end
   end
 

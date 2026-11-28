@@ -3,10 +3,12 @@
 
 # Copyright (c) 2026 Vitalii Lazebnyi
 
+require 'ipaddr'
 require 'optparse'
 require 'sorbet-runtime'
 require_relative 'client/config'
 require_relative 'harness/config'
+require_relative 'server'
 
 # Primary namespace for the load testing framework.
 module HttpLoader
@@ -25,18 +27,54 @@ module HttpLoader
       OptionParser.new("Usage: http_loader #{command} [options]", &block).parse!(argv)
     end
 
+    # The type of the `--bind` flag of the server, and its conversion.
+    module BindAddress
+      extend T::Sig
+
+      # Checks the address a server is told to listen on.
+      #
+      # @param raw [String] the flag value
+      # @return [String] the IPv4 or IPv6 address, as given
+      # @raise [OptionParser::InvalidArgument] if the value is not an IP address
+      sig { params(raw: String).returns(String) }
+      def self.parse(raw)
+        IPAddr.new(raw)
+        raw
+      rescue IPAddr::Error
+        raise(OptionParser::InvalidArgument, raw)
+      end
+    end
+
+    # The server options before any flag is parsed: plain HTTP, on the loopback interface only.
+    SERVER_DEFAULTS = T.let({ https: false, bind: Server::LOOPBACK }.freeze, T::Hash[Symbol, Object])
+    public_constant :SERVER_DEFAULTS
+
+    # The parsed server options, as Server.new takes them.
+    ServerValues = T.type_alias { { https: T::Boolean, bind: String } }
+    private_constant :ServerValues
+
     # Parses the server flags.
     #
-    # @param argv [Array<String>] the server flags
-    # @return [Boolean] whether `--https` was given
-    sig { params(argv: T::Array[String]).returns(T::Boolean) }
-    def self.server_https?(argv)
-      https = T.let(false, T::Boolean)
-      parse(argv, 'server') do |opts|
-        opts.on('--https', 'Serve over HTTPS with an ephemeral self-signed certificate') { https = true }
-      end
-      https
+    # @param argv [Array<String>] the server flags; parsed flags are removed
+    # @return [Hash{Symbol => Object}] the keyword arguments of Server.new: `https` and `bind`
+    # @raise [OptionParser::ParseError] if a flag is invalid
+    sig { params(argv: T::Array[String]).returns(ServerValues) }
+    def self.server_options(argv)
+      values = SERVER_DEFAULTS.dup
+      parse(argv, 'server') { |opts| declare(accepting_addresses(opts), values, SERVER_FLAGS) }
+      T.cast(values, ServerValues)
     end
+
+    # Teaches a parser the BindAddress type of the `--bind` flag.
+    #
+    # @param opts [OptionParser] the parser
+    # @return [OptionParser] the same parser
+    sig { params(opts: OptionParser).returns(OptionParser) }
+    def self.accepting_addresses(opts)
+      opts.accept(BindAddress) { |raw| BindAddress.parse(T.cast(raw, String)) }
+      opts
+    end
+    private_class_method :accepting_addresses
 
     # The type of a comma-separated list flag (`--url`, `--bind_ips`, `--proxy_pool`), and its conversion.
     module List
@@ -85,7 +123,8 @@ module HttpLoader
           proxy_pool: [].freeze,
           qps_per_connection: 0,
           headers: {}.freeze,
-          slowloris_delay: 0.0
+          slowloris_delay: 0.0,
+          insecure: false
         }.freeze,
         T::Hash[Symbol, Object]
       )
@@ -115,7 +154,8 @@ module HttpLoader
             proxy_pool: T::Array[String],
             qps_per_connection: Integer,
             headers: T::Hash[String, String],
-            slowloris_delay: Float
+            slowloris_delay: Float,
+            insecure: T::Boolean
           }
         end
       private_constant :Values
@@ -158,7 +198,14 @@ module HttpLoader
 
       # The value of every harness option before any flag is parsed.
       DEFAULTS = T.let(
-        { connections: 1000, use_https: false, target_urls: [].freeze, export_json: nil, target_duration: 0.0 }.freeze,
+        {
+          connections: 1000,
+          use_https: false,
+          target_urls: [].freeze,
+          export_json: nil,
+          target_duration: 0.0,
+          reopen_closed_connections: false
+        }.freeze,
         T::Hash[Symbol, Object]
       )
       public_constant :DEFAULTS
@@ -172,7 +219,8 @@ module HttpLoader
             target_urls: T::Array[String],
             client_args: T::Array[String],
             export_json: T.nilable(String),
-            target_duration: Float
+            target_duration: Float,
+            reopen_closed_connections: T::Boolean
           }
         end
       private_constant :Values
@@ -217,6 +265,16 @@ module HttpLoader
       T::Array[Flag]
     )
     private_constant :CORE_FLAGS
+
+    # The flags of the server: the option each one sets, then its OptionParser switch.
+    SERVER_FLAGS = T.let(
+      [
+        [:https, '--https', nil, 'Serve over HTTPS with an ephemeral self-signed certificate'],
+        [:bind, '--bind=ADDRESS', BindAddress, 'IP address to listen on (default: 127.0.0.1; 0.0.0.0: every interface)']
+      ].freeze,
+      T::Array[Flag]
+    )
+    private_constant :SERVER_FLAGS
 
     # Declares flags on a parser: each one stores its (converted) value as the option it names.
     #
@@ -278,7 +336,8 @@ module HttpLoader
           [:bind_ips, '--bind_ips=IPS', List, 'Comma-separated source IPs'],
           [:proxy_pool, '--proxy_pool=U', List, 'Comma-separated proxy URIs'],
           [:qps_per_connection, '--qps_per_connection=R', Integer, 'Per-connection QPS cap'],
-          [:slowloris_delay, '--slowloris_delay=S', Float, 'Slowloris byte gap in seconds']
+          [:slowloris_delay, '--slowloris_delay=S', Float, 'Slowloris byte gap in seconds'],
+          [:insecure, '--insecure', nil, 'Skip TLS certificate verification of --url targets']
         ].freeze,
         T::Array[Flag]
       )
@@ -354,7 +413,8 @@ module HttpLoader
       FLAGS = T.let(
         [
           [:export_json, '--export_json=FILE', nil, 'Write the JSON run report to FILE'],
-          [:target_duration, '--target_duration=S', Float, 'Stop after S seconds']
+          [:target_duration, '--target_duration=S', Float, 'Stop after S seconds'],
+          [:reopen_closed_connections, '--reopen_closed_connections', nil, 'Reopen closed connections']
         ].freeze,
         T::Array[Flag]
       )
@@ -371,7 +431,6 @@ module HttpLoader
         --http_loader_timeout=S
         --connections_per_second=R
         --max_concurrent_connections=C
-        --reopen_closed_connections
         --reopen_interval=S
         --read_timeout=S
         --user_agent=A
@@ -383,6 +442,7 @@ module HttpLoader
         --qps_per_connection=R
         --headers=LIST
         --slowloris_delay=S
+        --insecure
       ].freeze
       public_constant :IGNORED_CLIENT_FLAGS
 

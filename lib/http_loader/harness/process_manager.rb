@@ -8,7 +8,9 @@ require 'rbconfig'
 require 'shellwords'
 require 'socket'
 require 'sorbet-runtime'
+require_relative 'error_tally'
 require_relative 'process_control'
+require_relative 'process_exit'
 
 # Primary namespace for the load testing framework.
 module HttpLoader
@@ -88,12 +90,15 @@ module HttpLoader
         @pids[:client]
       end
 
-      # Unilaterally forks background OS processes wiring explicit file descriptor capture bounds natively.
+      # Unilaterally forks background OS processes wiring explicit file descriptor capture bounds natively. The
+      # client logs are emptied first: the harness counts the errors in them from the moment the client is
+      # spawned, before the client has emptied them itself.
       #
       # @return [void]
       sig { void }
       def spawn_processes
         FileUtils.mkdir_p(@log_dir)
+        ErrorTally.clear(@log_dir)
         spawn_server if @config.target_urls.none?
         spawn_client
       end
@@ -108,12 +113,16 @@ module HttpLoader
         ProcessControl.terminate(client_pid)
       end
 
-      # Resolves active PID statuses ensuring both mapped logic ends remain alive actively.
+      # Reaps the first child that exited, if any, and forgets its pid, so that the cleanup never signals a pid the
+      # system may have given to another process since.
       #
-      # @return [Boolean] true flag implying fatal termination of tracked underlying routines
-      sig { returns(T::Boolean) }
-      def missing_process?
-        [client_pid, server_pid].any? { |pid| ProcessManager.dead?(pid) }
+      # @return [ProcessExit, nil] the exit of that child, or nil while every started child is running
+      sig { returns(T.nilable(ProcessExit)) }
+      def ended_process
+        ended = @pids.lazy.filter_map { |role, pid| ProcessExit.collect(role, pid) }
+          .first
+        @pids.delete(ended.role) if ended
+        ended
       end
 
       private

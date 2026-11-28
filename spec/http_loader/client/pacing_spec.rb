@@ -33,6 +33,16 @@ RSpec.describe(HttpLoader::Client::Pacing) do
     end
   end
 
+  describe '.longest_interval' do
+    it('is the base without jitter') { expect(pacer.longest_interval(5.0, 0.0)).to(eq(5.0)) }
+    it('adds the whole spread, base * jitter') { expect(pacer.longest_interval(5.0, 0.5)).to(eq(7.5)) }
+
+    it 'is the upper end of the range .jittered_interval draws from' do
+      allow(pacer).to(receive(:rand), &:end)
+      expect(pacer.jittered_interval(4.0, 2.0)).to(eq(pacer.longest_interval(4.0, 2.0)))
+    end
+  end
+
   describe '.budget_spent?' do
     it('is false for an unbounded (nil) budget') { expect(pacer.budget_spent?(nil)).to(be(false)) }
     it('is false while time is left') { expect(pacer.budget_spent?(0.1)).to(be(false)) }

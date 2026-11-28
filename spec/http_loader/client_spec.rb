@@ -258,6 +258,44 @@ RSpec.describe(HttpLoader::Client) do
     end
   end
 
+  describe 'the route of a connection, over loopback sockets' do
+    let(:target) { LoopbackServer.new }
+
+    after { target.stop }
+
+    context 'with a proxy pool' do
+      let(:proxy) { LoopbackServer.new(proxy: true) }
+
+      after { proxy.stop }
+
+      it 'sends the request to the proxy, which passes it on to the target', :aggregate_failures do
+        RouteProbe.head({ target_urls: [target.url], proxy_pool: [proxy.authority] })
+        expect(proxy.request_lines).to(eq(["HEAD #{target.url}/ HTTP/1.1"]))
+        expect(target.request_lines).to(eq(['HEAD / HTTP/1.1']))
+      end
+    end
+
+    context 'with a proxy in the environment and no proxy pool' do
+      # It records the requests it receives and forwards none.
+      let(:proxy) { LoopbackServer.new }
+
+      after { proxy.stop }
+
+      before { stub_const('ENV', ENV.to_h.merge('http_proxy' => proxy.url, 'no_proxy' => '')) }
+
+      # The host of the URL is not the loopback one: Net::HTTP never takes a proxy from the environment for a
+      # loopback host. The connection itself goes to the loopback server, as the address to connect to.
+      it 'connects to the target directly', :aggregate_failures do
+        RouteProbe.head(
+          { target_urls: ["http://#{TestAddresses.ip(1)}:#{target.port}"] },
+          ipaddr: TestAddresses.loopback
+        )
+        expect(target.request_lines).to(eq(['HEAD / HTTP/1.1']))
+        expect(proxy.request_lines).to(eq([]))
+      end
+    end
+  end
+
   describe '#run_engine' do
     let(:task)        { instance_double(Async::Task)            }
     let(:logger_task) { instance_double(Async::Task, stop: nil) }

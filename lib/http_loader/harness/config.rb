@@ -19,6 +19,8 @@ module HttpLoader
       const :client_args, T::Array[String], default: []
       const :export_json, T.nilable(String), default: nil
       const :target_duration, Float, default: 0.0
+      # Whether the client reopens the connections that close (`--reopen_closed_connections`).
+      const :reopen_closed_connections, T::Boolean, default: false
 
       # Enforces REQ-CLI-023 numeric bounds for the orchestrator, raising ArgumentError
       # so the CLI entrypoint renders a clean "Configuration Error".

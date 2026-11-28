@@ -8,8 +8,6 @@ require 'spec_helper'
 
 RSpec.describe(HttpLoader::Server) do
   let(:server) { HttpLoader::Server.new(https: false) }
-  # The IPv4 wildcard address (INADDR_ANY), which binds every interface.
-  let(:wildcard) { satisfy('the IPv4 wildcard address') { |host| IPAddr.new(host) == IPAddr.new(0, Socket::AF_INET) } }
 
   before { allow($stdout).to(receive(:puts)) }
 
@@ -56,10 +54,15 @@ RSpec.describe(HttpLoader::Server) do
         .to(output("[Server] Binding natively to plaintext HTTP over port 8080\n").to_stdout)
     end
 
-    it 'runs the Falcon Rackup handler with the mock app on every IPv4 interface' do
+    it 'runs the Falcon Rackup handler with the mock app on the loopback interface only' do
       server.__send__(:start_plaintext, 8080)
       expect(Rackup::Handler::Falcon)
-        .to(have_received(:run).with(be(server.instance_variable_get(:@app)), Host: wildcard, Port: 8080))
+        .to(have_received(:run).with(be(server.instance_variable_get(:@app)), Host: TestAddresses.loopback, Port: 8080))
+    end
+
+    it 'runs it on the address given as bind' do
+      HttpLoader::Server.new(https: false, bind: TestAddresses.ip(1)).__send__(:start_plaintext, 8080)
+      expect(Rackup::Handler::Falcon).to(have_received(:run).with(anything, Host: TestAddresses.ip(1), Port: 8080))
     end
 
     context 'when the handler yields' do
@@ -142,9 +145,14 @@ RSpec.describe(HttpLoader::Server) do
       expect(built).to(be(Falcon::Server.new))
     end
 
-    it 'binds a TCP endpoint on every IPv4 interface' do
+    it 'binds a TCP endpoint on the loopback interface only' do
       built
-      expect(IO::Endpoint).to(have_received(:tcp).with(wildcard, 8443))
+      expect(IO::Endpoint).to(have_received(:tcp).with(TestAddresses.loopback, 8443))
+    end
+
+    it 'binds it on the address given as bind' do
+      HttpLoader::Server.new(https: true, bind: TestAddresses.ip(1)).__send__(:build_falcon_server, 8443, ssl_context)
+      expect(IO::Endpoint).to(have_received(:tcp).with(TestAddresses.ip(1), 8443))
     end
 
     it 'wraps the TCP endpoint in TLS with the SSL context' do

@@ -20,6 +20,11 @@ module HttpLoader
     extend T::Sig
     include Formatter
 
+    # How many samples in a row must find no connection to the external targets before the external server counts
+    # as disconnected. The samples are two seconds apart, so one sample between two connections is not enough.
+    DISCONNECT_SAMPLES = 2
+    private_constant :DISCONNECT_SAMPLES
+
     sig { returns(Config) }
     attr_reader :config
 
@@ -106,32 +111,57 @@ module HttpLoader
       true
     end
 
-    # Samples the client and prints a row of the metrics table, unless a socket or a process is missing.
+    # Samples the client and prints a row of the metrics table, unless the external server disconnected or a
+    # process exited.
     #
-    # @return [Boolean] true implying fatal failure requiring immediate test abort
+    # @return [Boolean] true when the run is over
     sig { returns(T::Boolean) }
     def tick_failed?
       active, client = extract_client_stats
       @telemetry.observe(active)
-      return true if missing_socket?(active, client) || @pm.missing_process?
+      return true if missing_socket?(active, client) || process_ended?
 
       print_combined_stats(active, client)
       false
     end
 
-    # Whether every connection to the external targets dropped after some were established: the row then
-    # shows the external server as gone.
+    # Whether a process exited, which ends the run. Says which one and how: the client finishing its run by itself
+    # reads differently from a crash.
+    #
+    # @return [Boolean] true when the client or the server exited
+    sig { returns(T::Boolean) }
+    def process_ended?
+      ended = @pm.ended_process
+      return false unless ended
+
+      puts(ended.message)
+      true
+    end
+
+    # Whether the external server disconnected, printing its row of the table and a warning when it did.
     #
     # @param active [Integer] the established connections of the client
     # @param client [ProcessStats] the stats of the client
     # @return [Boolean] true when the external server disconnected
     sig { params(active: Integer, client: ProcessStats).returns(T::Boolean) }
     def missing_socket?(active, client)
-      return false if @config.target_urls.none? || @telemetry.peak_connections.zero? || active.nonzero?
+      return false unless external_disconnect?
 
       log_table_row([Formatter.clock, active, 'EXTERNAL', 'N/A', 'N/A', "#{client.load}T", client.memory, 'N/A'])
       puts("\n[Harness] \u26A0\uFE0F EXTERNAL SERVER DISCONNECTED!")
       true
+    end
+
+    # Whether every connection to the external targets stayed dropped, after some were established, for
+    # DISCONNECT_SAMPLES samples in a row. Never with `--reopen_closed_connections`: the client then reopens
+    # every connection that closes, so having none for a while is part of the run.
+    #
+    # @return [Boolean] true when the external server disconnected
+    sig { returns(T::Boolean) }
+    def external_disconnect?
+      return false if @config.target_urls.none? || @config.reopen_closed_connections
+
+      @telemetry.peak_connections.positive? && @telemetry.idle_samples >= DISCONNECT_SAMPLES
     end
   end
 end

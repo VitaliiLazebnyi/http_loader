@@ -6,6 +6,10 @@
 require 'spec_helper'
 
 RSpec.describe(HttpLoader::Harness::Config) do
+  it 'takes the client not to reopen closed connections unless told so' do
+    expect(HttpLoader::Harness::Config.new(connections: 1).reopen_closed_connections).to(be(false))
+  end
+
   describe '#validate' do
     it 'accepts a well-formed configuration without raising' do
       expect { ConfigFactory.harness.validate }

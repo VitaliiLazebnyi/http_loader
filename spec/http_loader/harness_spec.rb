@@ -20,7 +20,7 @@ RSpec.describe(HttpLoader::Harness) do
     allow($stdout).to(receive(:print))
     allow(pm).to(receive(:spawn_processes))
     allow(pm).to(receive(:cleanup))
-    allow(pm).to(receive(:missing_process?).and_return(false))
+    allow(pm).to(receive(:ended_process).and_return(nil))
     allow(telemetry).to(receive(:export))
     allow(telemetry).to(receive(:report_bottlenecks))
   end
@@ -223,9 +223,14 @@ RSpec.describe(HttpLoader::Harness) do
       expect(harness).not_to(have_received(:print_combined_stats))
     end
 
-    it 'fails when a child process is missing', :aggregate_failures do
-      allow(harness).to(receive_messages(extract_client_stats: [1, stats], missing_socket?: false))
-      allow(pm).to(receive(:missing_process?).and_return(true))
+    it 'fails when a child process exited', :aggregate_failures do
+      allow(harness).to(
+        receive_messages(
+          extract_client_stats: [1, stats],
+          missing_socket?: false,
+          process_ended?: true
+        )
+      )
       expect(harness.__send__(:tick_failed?)).to(be(true))
       expect(harness).not_to(have_received(:print_combined_stats))
     end
@@ -237,14 +242,60 @@ RSpec.describe(HttpLoader::Harness) do
     end
   end
 
+  describe 'a run against an external target' do
+    let(:stats) { StatsFactory.stats }
+
+    before do
+      allow(harness).to(receive(:print_combined_stats))
+      allow(harness).to(receive(:log_table_row))
+    end
+
+    it 'goes on when one sample falls between two connections, printing its row', :aggregate_failures do
+      allow(harness).to(receive(:extract_client_stats).and_return([5, stats], [0, stats], [5, stats]))
+      expect(Array.new(3) { harness.__send__(:tick_failed?) }).to(eq([false, false, false]))
+      expect(harness).to(have_received(:print_combined_stats).with(0, stats).once)
+    end
+
+    it 'ends at the second sample in a row without a connection' do
+      allow(harness).to(receive(:extract_client_stats).and_return([5, stats], [0, stats], [0, stats]))
+      expect(Array.new(3) { harness.__send__(:tick_failed?) }).to(eq([false, false, true]))
+    end
+
+    context 'when the client reopens closed connections' do
+      let(:config) do
+        HttpLoader::Harness::Config.new(
+          connections: 5, target_urls: ['http://localhost'], reopen_closed_connections: true
+        )
+      end
+
+      it 'goes on however long the client has no connection' do
+        allow(harness).to(receive(:extract_client_stats).and_return([5, stats], [0, stats], [0, stats], [0, stats]))
+        expect(Array.new(4) { harness.__send__(:tick_failed?) }).to(eq([false, false, false, false]))
+      end
+    end
+  end
+
+  describe '#process_ended?' do
+    it 'is false, printing nothing, while every process is running' do
+      expect(harness.__send__(:process_ended?)).to(be(false))
+    end
+
+    it 'announces the exit and is true once a process exited', :aggregate_failures do
+      ended = HttpLoader::Harness::ProcessExit.new(role: :client, success: true, detail: 'pid 2 exit 0')
+      allow(pm).to(receive(:ended_process).and_return(ended))
+      expect { expect(harness.__send__(:process_ended?)).to(be(true)) }
+        .to(output("[Harness] Client finished its run (pid 2 exit 0).\n").to_stdout)
+    end
+  end
+
   describe '#missing_socket?' do
-    it 'logs a full UTC-stamped disconnect row and warns when a target peaked then dropped to zero',
+    it 'logs a full UTC-stamped disconnect row and warns when a target peaked then stayed at zero for two samples',
       :aggregate_failures do
       allow(harness).to(receive(:log_table_row))
       # 17:34:56 UTC
       allow(Time).to(receive(:now).and_return(Time.new(2020, 1, 2, 12, 34, 56, '-05:00')))
       # exactly at the > 0 boundary
-      telemetry.observe(1)
+      [1, 0, 0].each { |sample| telemetry.observe(sample) }
       client = StatsFactory.stats(cpu: '7.5', memory: '2 MB', threads: 3)
       expect { expect(harness.__send__(:missing_socket?, 0, client)).to(be(true)) }
         .to(output("\n[Harness] ⚠️ EXTERNAL SERVER DISCONNECTED!\n").to_stdout)
@@ -253,20 +304,47 @@ RSpec.describe(HttpLoader::Harness) do
       )
     end
 
+    it 'is false, printing nothing, at the first sample without a connection' do
+      [1, 0].each { |sample| telemetry.observe(sample) }
+      expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
+    end
+
+    it 'is false when a connection separates two samples without one' do
+      [1, 0, 1, 0].each { |sample| telemetry.observe(sample) }
+      expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
+    end
+
+    it 'stays true past the second sample without a connection', :aggregate_failures do
+      allow(harness).to(receive(:log_table_row))
+      [1, 0, 0, 0].each { |sample| telemetry.observe(sample) }
+      expect { expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(true)) }
+        .to(output(/EXTERNAL SERVER DISCONNECTED/).to_stdout)
+    end
+
     it 'is false while connections are still active' do
-      telemetry.observe(100)
+      [100].each { |sample| telemetry.observe(sample) }
       expect(harness.__send__(:missing_socket?, 1, StatsFactory.stats)).to(be(false))
     end
 
     it 'is false before any connection has ever been established (peak still zero)' do
+      [0, 0].each { |sample| telemetry.observe(sample) }
       expect(harness.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
     end
 
     it 'is false when no external target is configured' do
       cfg = HttpLoader::Harness::Config.new(connections: 1, target_urls: [], export_json: nil)
       local = HttpLoader::Harness.new(cfg)
-      local.instance_variable_get(:@telemetry).observe(100)
+      [100, 0, 0].each { |sample| local.instance_variable_get(:@telemetry).observe(sample) }
       expect(local.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
+    end
+
+    it 'is false when the client reopens closed connections' do
+      cfg = HttpLoader::Harness::Config.new(
+        connections: 1, target_urls: ['http://localhost'], reopen_closed_connections: true
+      )
+      reopening = HttpLoader::Harness.new(cfg)
+      [100, 0, 0].each { |sample| reopening.instance_variable_get(:@telemetry).observe(sample) }
+      expect(reopening.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
     end
   end
 end

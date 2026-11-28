@@ -33,6 +33,19 @@ RSpec.describe(HttpLoader::Harness::Telemetry) do
   end
 
   describe '#observe' do
+    it 'counts the latest samples in a row without a connection', :aggregate_failures do
+      expect(telemetry.idle_samples).to(eq(0))
+      [0, 0].each { |count| telemetry.observe(count) }
+      expect(telemetry.idle_samples).to(eq(2))
+    end
+
+    it 'starts the count again after a sample with a connection', :aggregate_failures do
+      [0, 0, 4].each { |count| telemetry.observe(count) }
+      expect(telemetry.idle_samples).to(eq(0))
+      telemetry.observe(0)
+      expect(telemetry.idle_samples).to(eq(1))
+    end
+
     it 'keeps the peak connection count', :aggregate_failures do
       expect(telemetry.peak_connections).to(eq(0))
       [3, 7, 5].each { |count| telemetry.observe(count) }
