@@ -87,13 +87,14 @@ module HttpLoader
       configuration_error(error)
     end
 
-    # Parses the server flags and runs the local test server on 8080 (HTTP) or 8443 (HTTPS).
+    # Parses the server flags and runs the local test server on 8080 (HTTP) or 8443 (HTTPS), on the loopback
+    # interface unless `--bind` names another address.
     #
     # @param argv [Array<String>] the server flags
     # @return [Integer] the process exit status
     sig { params(argv: T::Array[String]).returns(Integer) }
     def run_server(argv)
-      Server.new(https: CliArgs.server_https?(argv)).start
+      Server.new(**CliArgs.server_options(argv)).start
       0
     rescue OptionParser::ParseError => error
       configuration_error(error)

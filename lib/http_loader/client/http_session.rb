@@ -113,11 +113,11 @@ module HttpLoader
       # @return [Heartbeat] the interval in seconds and the request class
       sig { returns(Heartbeat) }
       def heartbeat
-        qps = @config.qps_per_connection
-        if qps.positive?
-          Heartbeat.new(interval: 1.0 / qps, request_class: Net::HTTP::Get)
+        interval = @config.request_interval
+        if @config.qps_per_connection.positive?
+          Heartbeat.new(interval: interval, request_class: Net::HTTP::Get)
         elsif @config.ping
-          Heartbeat.new(interval: @config.ping_period, request_class: Net::HTTP::Head)
+          Heartbeat.new(interval: interval, request_class: Net::HTTP::Head)
         else
           Heartbeat.new(interval: 1.0)
         end

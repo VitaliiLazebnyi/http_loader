@@ -39,7 +39,7 @@ on any finding and on any warning in the output of any of them:
   - `rake audit`: bundler-audit: no dependency with a known vulnerability;
 - `rake outdated`: every gem at its newest release, except the holds in `script/outdated_holds.yml`;
 - `gem build --strict` and the executable itself;
-- `rake mutant`: mutation testing on Ruby 3.3.13; every mutation must be killed (`.mutant.yml`);
+- `rake mutant`: mutation testing on Ruby 3.3.14; every mutation must be killed (`.mutant.yml`);
 - `script/lint.sh`: the linters and scanners of every other file type, each at its strictest setting, installed at
   pinned versions by `script/install_tools.sh` (`tools/`):
   - [actionlint](https://github.com/rhysd/actionlint), with ShellCheck on every `run:` block, and
@@ -69,7 +69,7 @@ outside the endpoints its workflow lists.
 
 Mutation testing is the one gate that does not run on the Ruby of `.ruby-version`: the newest Mutant and Unparser load
 the `parser` gem's `parser/current`, which only has grammars up to Ruby 3.3 and warns on any newer Ruby.
-`script/check` runs it on Ruby 3.3.13 (through [mise](https://mise.jdx.dev/) when another Ruby is active). While
+`script/check` runs it on Ruby 3.3.14 (through [mise](https://mise.jdx.dev/) when another Ruby is active). While
 iterating, run one subject at a time, e.g. `bundle exec mutant run 'HttpLoader::Client::Pacing*'`.
 
 With `-w`, the newest releases of a few dependencies warn about their own code. `script/upstream_warnings.rb` (loaded

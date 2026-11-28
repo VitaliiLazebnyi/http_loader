@@ -7,6 +7,8 @@ require 'openssl'
 require 'socket'
 require 'sorbet-runtime'
 require 'uri'
+require_relative 'pacing'
+require_relative 'proxy_endpoint'
 
 # Primary namespace for the load testing framework.
 module HttpLoader
@@ -19,25 +21,6 @@ module HttpLoader
       HttpArgs = T.type_alias { T::Hash[Symbol, Object] }
       public_constant :HttpArgs
 
-      # A parsed proxy pool entry. A typed value object (rather than a Hash) so each field is
-      # read as a method, which keeps the field accesses out of reach of index-vs-fetch mutations.
-      class ProxyEndpoint < T::Struct
-        extend T::Sig
-
-        const :host, String
-        const :port, Integer
-        const :user, T.nilable(String)
-        const :pass, T.nilable(String)
-
-        # The Net::HTTP start options of the proxy; the credentials only when the entry has them.
-        #
-        # @return [Hash{Symbol => Object}] the proxy options
-        sig { returns(HttpArgs) }
-        def http_args
-          T.cast({ proxy_address: host, proxy_port: port, proxy_user: user, proxy_pass: pass }.compact, HttpArgs)
-        end
-      end
-
       # A resolved endpoint: its parsed URI plus the Net::HTTP start options for it.
       class Target < T::Struct
         const :uri, URI::Generic
@@ -48,28 +31,14 @@ module HttpLoader
       TargetList = T.type_alias { T::Array[Target] }
       private_constant :TargetList
 
-      # Matches `[scheme://][user[:pass]@]host[:port]` tolerantly, including credentialed
-      # proxies that `URI.parse` rejects under the bundled `uri` gem.
-      PROXY_RE = %r{\A(?:\w+://)?(?:(?<user>[^:@/]+)(?::(?<pass>[^@/]*))?@)?(?<host>[^:/@]+)(?::(?<port>\d+))?}
-      private_constant :PROXY_RE
+      # The proxies of `--proxy_pool`. A static type, checked by `srb tc`.
+      Proxies = T.type_alias { T::Array[ProxyEndpoint] }
+      private_constant :Proxies
 
-      # Tolerantly parses a proxy pool entry into its components. `URI.parse` rejects
-      # credentialed proxy URLs (raw `:`/`@` in the userinfo) under the bundled `uri`
-      # gem, so a single regex extracts optional scheme, credentials, host, and port
-      # without ever raising on a well-formed `user:pass@host:port` entry.
-      #
-      # @param entry [String] a raw proxy pool entry
-      # @return [ProxyEndpoint] the extracted host, port, user, and pass
-      sig { params(entry: String).returns(ProxyEndpoint) }
-      def self.parse_proxy(entry)
-        # PROXY_RE's `host` group is not optional, so a successful match always captures a host;
-        # testing `match` alone is equivalent to also testing `match[:host]`.
-        match = PROXY_RE.match(entry)
-        raise(ArgumentError, "Invalid --proxy_pool entry: #{entry.inspect}") unless match
-
-        host, port, user, pass = match.values_at(:host, :port, :user, :pass)
-        ProxyEndpoint.new(host: T.must(host), port: Integer(port || '80'), user: user, pass: pass)
-      end
+      # Seconds a connection may stay idle beyond the longest interval between two of its requests before Net::HTTP
+      # replaces it. The slack covers a request sent late by a busy reactor.
+      KEEP_ALIVE_SLACK = 60.0
+      private_constant :KEEP_ALIVE_SLACK
 
       # Pre-queries native operating system DNS to capture IPv4 IP maps proactively.
       #
@@ -84,13 +53,15 @@ module HttpLoader
         nil
       end
 
-      # The TLS options of an HTTPS target, which accept any certificate; none for plain HTTP.
+      # The TLS options of an HTTPS target; none for plain HTTP.
       #
       # @param uri [URI::Generic] the target
+      # @param verify_mode [Integer] how to verify the certificate of the target: OpenSSL::SSL::VERIFY_PEER, or
+      #   VERIFY_NONE to accept any certificate
       # @return [Hash{Symbol => Object}] the TLS options
-      sig { params(uri: URI::Generic).returns(HttpArgs) }
-      def self.secure_opts(uri)
-        uri.scheme == 'https' ? { use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_NONE } : {}
+      sig { params(uri: URI::Generic, verify_mode: Integer).returns(HttpArgs) }
+      def self.secure_opts(uri, verify_mode)
+        uri.scheme == 'https' ? { use_ssl: true, verify_mode: verify_mode } : {}
       end
 
       # The element of a non-empty list for a worker, round-robin.
@@ -103,13 +74,15 @@ module HttpLoader
         list.fetch(client_index % list.size)
       end
 
-      # Initializes the TargetManager tracking connection URI configurations.
+      # Parses the proxy pool and resolves the targets, once, up front.
       #
       # @param config [Config] configuration object from parsing orchestrator
       # @return [void]
+      # @raise [ArgumentError] if an entry of `--proxy_pool` or a `--url` is invalid
       sig { params(config: Config).void }
       def initialize(config)
         @config = config
+        @proxies = T.let(ProxyEndpoint.pool(config.proxy_pool), Proxies)
         @target_contexts = T.let(build_target_contexts, TargetList)
       end
 
@@ -165,8 +138,7 @@ module HttpLoader
       # @return [Hash{Symbol => Object}] the proxy options
       sig { params(client_index: Integer).returns(HttpArgs) }
       def proxy_opts(client_index)
-        pool = @config.proxy_pool
-        pool.empty? ? {} : TargetManager.parse_proxy(TargetManager.round_robin(pool, client_index)).http_args
+        @proxies.empty? ? {} : @proxies.fetch(client_index % @proxies.size).http_args
       end
 
       # Resolves every target URL (or the local server when there is none) once, up front.
@@ -178,19 +150,52 @@ module HttpLoader
         (urls.empty? ? [nil] : urls).map { |url| target(parse_uri(url)) }
       end
 
-      # The resolved endpoint of a URI: its address, read timeout and TLS options. Net::HTTP never retries a
-      # request on its own (`max_retries: 0`), so every request the tool counts is sent once.
+      # The resolved endpoint of a URI: its address, read timeout and TLS options, plus the options of every
+      # target. With a proxy pool the address is left to the proxy: Net::HTTP would otherwise put the address
+      # resolved here, instead of the host name, into the `CONNECT` request of an HTTPS target.
       #
       # @param uri [URI::Generic] the target
       # @return [Target] the endpoint
       sig { params(uri: URI::Generic).returns(Target) }
       def target(uri)
         timeout = @config.read_timeout
-        args = T.let(
-          { read_timeout: (timeout if timeout > 0.0), max_retries: 0, ipaddr: TargetManager.resolve_ip(uri) },
-          HttpArgs
+        args = T.let({ read_timeout: (timeout if timeout > 0.0), ipaddr: resolved_address(uri) }, HttpArgs)
+        Target.new(
+          uri: uri,
+          http_args: args.merge(session_opts, TargetManager.secure_opts(uri, @config.tls_verify_mode))
         )
-        Target.new(uri: uri, http_args: args.merge(TargetManager.secure_opts(uri)))
+      end
+
+      # The address to connect to for a target; none with a proxy pool, where the proxy resolves the host name.
+      #
+      # @param uri [URI::Generic] the target
+      # @return [String, nil] the address
+      sig { params(uri: URI::Generic).returns(T.nilable(String)) }
+      def resolved_address(uri)
+        TargetManager.resolve_ip(uri) if @proxies.empty?
+      end
+
+      # The options every connection starts with, whatever its target:
+      # - Net::HTTP never retries a request on its own (`max_retries: 0`), so every request the tool counts is sent
+      #   once;
+      # - it keeps an idle connection open for longer than the longest interval between two requests. Its default
+      #   of 2 seconds made it close the connection and open a new one before every ping that came later;
+      # - it takes no proxy from the environment (`http_proxy`): the connections go where the flags say, directly
+      #   or through `--proxy_pool`.
+      #
+      # @return [Hash{Symbol => Object}] the options
+      sig { returns(HttpArgs) }
+      def session_opts
+        { max_retries: 0, keep_alive_timeout: keep_alive_timeout, proxy_from_env: false }
+      end
+
+      # How long Net::HTTP keeps an idle connection open: the longest interval the jitter can put between two
+      # requests (pings, or the requests of a QPS rate), plus KEEP_ALIVE_SLACK.
+      #
+      # @return [Float] the seconds
+      sig { returns(Float) }
+      def keep_alive_timeout
+        Pacing.longest_interval(@config.request_interval, @config.jitter) + KEEP_ALIVE_SLACK
       end
 
       # Resolves unmapped domain string patterns against standardized URI protocol libraries.

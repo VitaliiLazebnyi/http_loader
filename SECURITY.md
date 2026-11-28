@@ -19,7 +19,9 @@ the advisory is disclosed.
 ## Scope
 
 `http_loader` is a load-testing tool: its client opens as many HTTP connections to the targets it is given as it is
-told to, and its mock server listens on a port of the host. Run it only against systems you are allowed to test.
+told to, and its mock server listens on a port of the host: on the loopback interface, unless `--bind` names another
+address, in which case it answers anyone who can reach that address. The client verifies the TLS certificate of the
+`https://` targets it is given unless `--insecure` is passed. Run it only against systems you are allowed to test.
 
 ## Supply-chain safeguards
 

@@ -3,6 +3,7 @@
 
 # Copyright (c) 2026 Vitalii Lazebnyi
 
+require 'openssl'
 require 'sorbet-runtime'
 
 # Primary namespace for the load testing framework.
@@ -61,6 +62,8 @@ module HttpLoader
       const :qps_per_connection, Integer, default: 0
       const :headers, T::Hash[String, String], default: {}
       const :slowloris_delay, Float, default: 0.0
+      # Whether to skip TLS certificate verification of the `--url` targets (`--insecure`).
+      const :insecure, T::Boolean, default: false
 
       # The bound of every numeric setting, checked by #validate in this order.
       BOUNDS = T.let(
@@ -100,6 +103,25 @@ module HttpLoader
       sig { returns(T::Hash[String, String]) }
       def request_headers
         { 'Connection' => 'keep-alive', 'User-Agent' => user_agent }.merge(headers)
+      end
+
+      # The seconds between two requests of a connection, before jitter: `1 / --qps_per_connection` under a QPS
+      # rate, else `--ping_period`.
+      #
+      # @return [Float] the base interval of the requests
+      sig { returns(Float) }
+      def request_interval
+        qps_per_connection.positive? ? 1.0 / qps_per_connection : ping_period
+      end
+
+      # How the client verifies the TLS certificate of its HTTPS targets. It verifies the certificate of the
+      # `--url` targets, and that it names the host, unless `--insecure` is given; it never verifies the bundled
+      # local server, whose certificate is self-signed anew on every start.
+      #
+      # @return [Integer] OpenSSL::SSL::VERIFY_PEER to verify the certificate, or VERIFY_NONE to accept any
+      sig { returns(Integer) }
+      def tls_verify_mode
+        T.cast(target_urls.any? && !insecure ? OpenSSL::SSL::VERIFY_PEER : OpenSSL::SSL::VERIFY_NONE, Integer)
       end
 
       private

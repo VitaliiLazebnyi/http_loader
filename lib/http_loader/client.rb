@@ -8,6 +8,7 @@ require 'async/semaphore'
 require 'net/http'
 require 'openssl'
 require 'sorbet-runtime'
+require 'stringio'
 require 'time'
 require 'uri'
 require_relative 'client/config'
@@ -17,6 +18,7 @@ require_relative 'client/http_session'
 require_relative 'client/logger'
 require_relative 'client/pacing'
 require_relative 'client/slowloris'
+require_relative 'client/startup'
 require_relative 'client/target_manager'
 require_relative 'file_limits'
 
@@ -92,8 +94,20 @@ module HttpLoader
     sig { params(task: Async::Task).void }
     def run_engine(task)
       logger_task = @logger.run_task(task)
-      spawn_connections(Async::Semaphore.new(@config.max_concurrent_connections, parent: task)).each(&:wait)
+      connections = spawn_connections(Async::Semaphore.new(@config.max_concurrent_connections, parent: task))
+      announce_started
+      connections.each(&:wait)
       logger_task.stop
+    end
+
+    # Says that every connection has been started (see ALL_STARTED). Flushed at once: the harness reads the line
+    # from the file it redirects the standard output of the client to.
+    #
+    # @return [void]
+    sig { void }
+    def announce_started
+      puts(ALL_STARTED)
+      T.let($stdout, T.any(IO, StringIO)).flush
     end
 
     # Spawns one worker task per connection, through the concurrency semaphore, pausing between them by the

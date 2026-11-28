@@ -5,6 +5,7 @@
 
 require 'json'
 require 'sorbet-runtime'
+require_relative 'connection_samples'
 require_relative 'error_tally'
 
 # Primary namespace for the load testing framework.
@@ -14,9 +15,6 @@ module HttpLoader
     # runs and exports the JSON report at its end.
     class Telemetry
       extend T::Sig
-
-      sig { returns(Integer) }
-      attr_reader :peak_connections
 
       # The bottleneck messages of the error metrics that occurred.
       #
@@ -39,7 +37,19 @@ module HttpLoader
         # Only elapsed-second deltas are taken from the start (`Time#-` is instant-based), so the Time's zone
         # never surfaces -- no `.utc`.
         @started = T.let(Time.now, Time)
-        @peak_connections = T.let(0, Integer)
+        @samples = T.let(ConnectionSamples.new, ConnectionSamples)
+      end
+
+      # @return [Integer] the highest connection count observed
+      sig { returns(Integer) }
+      def peak_connections
+        @samples.peak
+      end
+
+      # @return [Integer] how many of the latest observations in a row found no established connection
+      sig { returns(Integer) }
+      def idle_samples
+        @samples.idle
       end
 
       # Restarts the run's clock: the duration counts from now.
@@ -56,13 +66,14 @@ module HttpLoader
         Time.now - @started
       end
 
-      # Records a connection count, keeping the peak.
+      # Records a connection count, keeping the peak and the length of the current run of samples without a
+      # connection.
       #
       # @param connections [Integer] the established connections of the client now
       # @return [void]
       sig { params(connections: Integer).void }
       def observe(connections)
-        @peak_connections = [@peak_connections, connections].max
+        @samples.record(connections)
       end
 
       # Writes the JSON report, when a path was given.
@@ -97,7 +108,7 @@ module HttpLoader
       def payload
         counts = @errors.counts
         {
-          peak_connections: @peak_connections,
+          peak_connections: peak_connections,
           test_duration_seconds: elapsed.round(2),
           errors: {
             emfile: counts.fetch(:emfile),

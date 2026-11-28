@@ -258,6 +258,71 @@ RSpec.describe(HttpLoader::Client) do
     end
   end
 
+  describe 'the route of a connection, over loopback sockets' do
+    let(:target) { LoopbackServer.new }
+
+    after { target.stop }
+
+    context 'with a proxy pool' do
+      let(:proxy) { LoopbackServer.new(proxy: true) }
+
+      after { proxy.stop }
+
+      it 'sends the request to the proxy, which passes it on to the target', :aggregate_failures do
+        RouteProbe.head({ target_urls: [target.url], proxy_pool: [proxy.authority] })
+        expect(proxy.request_lines).to(eq(["HEAD #{target.url}/ HTTP/1.1"]))
+        expect(target.request_lines).to(eq(['HEAD / HTTP/1.1']))
+      end
+    end
+
+    context 'with a proxy pool and an HTTPS target' do
+      # It records the CONNECT request and answers 200; the TLS handshake that follows gets no answer.
+      let(:proxy) { LoopbackServer.new }
+
+      after { proxy.stop }
+
+      it 'asks the proxy for a tunnel to the host name, not to an address resolved by the client',
+        :aggregate_failures do
+        manager = HttpLoader::Client::TargetManager.new(
+          ConfigFactory.client({ target_urls: ['https://localhost:8443'], proxy_pool: ["u:p@#{proxy.authority}"] })
+        )
+        args = manager.http_opts_for(0, manager.context_for(0).http_args).merge(open_timeout: 0.5)
+        expect { HttpLoader::Client.start_http(manager.context_for(0).uri, args) { nil } }
+          .to(raise_error(Net::OpenTimeout))
+        expect(proxy.request_lines).to(eq(['CONNECT localhost:8443 HTTP/1.1']))
+      end
+    end
+
+    context 'with a proxy in the environment and no proxy pool' do
+      # It records the requests it receives and forwards none.
+      let(:proxy) { LoopbackServer.new }
+
+      after { proxy.stop }
+
+      before { stub_const('ENV', ENV.to_h.merge('http_proxy' => proxy.url, 'no_proxy' => '')) }
+
+      # The host of the URL is not the loopback one: Net::HTTP never takes a proxy from the environment for a
+      # loopback host. The connection itself goes to the loopback server, as the address to connect to.
+      it 'connects to the target directly', :aggregate_failures do
+        RouteProbe.head(
+          { target_urls: ["http://#{TestAddresses.ip(1)}:#{target.port}"] },
+          ipaddr: TestAddresses.loopback
+        )
+        expect(target.request_lines).to(eq(['HEAD / HTTP/1.1']))
+        expect(proxy.request_lines).to(eq([]))
+      end
+    end
+  end
+
+  describe '#announce_started' do
+    it 'prints the line the harness waits for, and flushes it at once', :aggregate_failures do
+      allow($stdout).to(receive_messages(puts: nil, flush: nil))
+      client.__send__(:announce_started)
+      expect($stdout).to(have_received(:puts).with('[Client] Every connection has been started.').ordered)
+      expect($stdout).to(have_received(:flush).ordered)
+    end
+  end
+
   describe '#run_engine' do
     let(:task)        { instance_double(Async::Task)            }
     let(:logger_task) { instance_double(Async::Task, stop: nil) }
@@ -268,7 +333,7 @@ RSpec.describe(HttpLoader::Client) do
       allow(client.logger).to(receive(:run_task).and_return(logger_task))
       allow(Async::Semaphore).to(receive(:new).and_return(semaphore))
       allow(semaphore).to(receive(:async).and_yield.and_return(conn_task))
-      allow(client).to(receive_messages(exec_conn: nil, calc_ramp: 0.0, sleep: nil))
+      allow(client).to(receive_messages(exec_conn: nil, calc_ramp: 0.0, sleep: nil, announce_started: nil))
     end
 
     context 'when the ramp is zero' do
@@ -277,6 +342,7 @@ RSpec.describe(HttpLoader::Client) do
       it('starts the logger task on the reactor task') { expect(client.logger).to(have_received(:run_task).with(task)) }
       it('waits for every connection task') { expect(conn_task).to(have_received(:wait).twice) }
       it('stops the logger task') { expect(logger_task).to(have_received(:stop)) }
+      it('says that every connection has been started') { expect(client).to(have_received(:announce_started)) }
       it('does not pace') { expect(client).not_to(have_received(:sleep)) }
 
       it 'caps the concurrency with a semaphore under the reactor task' do

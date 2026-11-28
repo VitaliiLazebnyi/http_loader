@@ -5,6 +5,7 @@
 
 require 'English'
 require 'rbconfig'
+require 'shellwords'
 require 'socket'
 require 'tempfile'
 
@@ -30,15 +31,18 @@ module IntegrationRun
     end
   end
 
-  # Starts the gem's own HTTP test server on port 8080 as an external target and waits until it accepts
-  # connections.
+  # Starts the gem's own test server as an external target and waits until it accepts connections: plain HTTP on
+  # port 8080, or HTTPS (with its self-signed certificate) on port 8443.
   #
+  # @param https [Boolean] whether to serve HTTPS
   # @return [Integer] the server's pid
-  sig { returns(Integer) }
-  def self.start_server
-    pid = Process.spawn(RbConfig.ruby, BIN, 'server', out: File::NULL, err: File::NULL)
+  sig { params(https: T::Boolean).returns(Integer) }
+  def self.start_server(https: false)
+    flags, port = https ? [['--https'], 8443] : [[], 8080]
+    command = Shellwords.join([RbConfig.ruby, BIN, 'server'] + flags)
+    pid = Process.spawn(command, out: File::NULL, err: File::NULL)
     deadline = Time.now + 15.0
-    sleep(0.1) until port_open?(8080) || Time.now > deadline
+    sleep(0.1) until port_open?(port) || Time.now > deadline
     pid
   end
 
@@ -52,16 +56,17 @@ module IntegrationRun
     false
   end
 
-  # Reads the client log, polling up to `timeout` for `await` to appear. The client flushes its log
+  # Reads a client log, polling up to `timeout` for `await` to appear. The client flushes its logs
   # asynchronously as the harness tears it down, so a fixed sleep races the flush onto disk under load;
   # waiting for the expected line makes the assertion deterministic.
   #
   # @param await [String] the text to wait for
   # @param timeout [Float] the longest wait in seconds
+  # @param file [String] the log to read: client.log, or client.err for the errors
   # @return [String] the log content (possibly without `await` once the timeout passes)
-  sig { params(await: String, timeout: Float).returns(String) }
-  def self.client_log(await:, timeout: 15.0)
-    path = File.join(LOG_DIR, 'client.log')
+  sig { params(await: String, timeout: Float, file: String).returns(String) }
+  def self.client_log(await:, timeout: 15.0, file: 'client.log')
+    path = File.join(LOG_DIR, file)
     deadline = Time.now + timeout
     loop do
       content = File.exist?(path) ? File.read(path) : ''

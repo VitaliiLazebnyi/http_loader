@@ -116,6 +116,30 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
       expect(first_args.fetch(:max_retries)).to(eq(0))
     end
 
+    it 'takes no proxy from the environment' do
+      expect(first_args.fetch(:proxy_from_env)).to(be(false))
+    end
+
+    it 'keeps an idle connection for the longest default ping interval (5 s, doubled by the jitter) and 60 s more' do
+      expect(first_args.fetch(:keep_alive_timeout)).to(eq(70.0))
+    end
+
+    context 'with a ping period and no jitter' do
+      let(:overrides) { { ping_period: 3.0, jitter: 0.0 } }
+
+      it('keeps an idle connection for the period and 60 s more') do
+        expect(first_args.fetch(:keep_alive_timeout)).to(eq(63.0))
+      end
+    end
+
+    context 'with a QPS rate' do
+      let(:overrides) { { qps_per_connection: 4, jitter: 1.0 } }
+
+      it('keeps an idle connection for the longest interval between two requests and 60 s more') do
+        expect(first_args.fetch(:keep_alive_timeout)).to(eq(60.5))
+      end
+    end
+
     it 'leaves a plain HTTP context without SSL options', :aggregate_failures do
       expect(first_args.key?(:use_ssl)).to(be(false))
       expect(first_args.key?(:verify_mode)).to(be(false))
@@ -136,7 +160,25 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
     context 'with an HTTPS target' do
       let(:overrides) { { target_urls: ['https://secure'] } }
 
+      it 'adds SSL options that verify the certificate', :aggregate_failures do
+        expect(first_args.fetch(:use_ssl)).to(be(true))
+        expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_PEER))
+      end
+    end
+
+    context 'with an HTTPS target and --insecure' do
+      let(:overrides) { { target_urls: ['https://secure'], insecure: true } }
+
       it 'adds SSL options with verification disabled', :aggregate_failures do
+        expect(first_args.fetch(:use_ssl)).to(be(true))
+        expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_NONE))
+      end
+    end
+
+    context 'with the bundled local HTTPS server' do
+      let(:overrides) { { target_urls: [], use_https: true } }
+
+      it 'adds SSL options that accept its self-signed certificate', :aggregate_failures do
         expect(first_args.fetch(:use_ssl)).to(be(true))
         expect(first_args.fetch(:verify_mode)).to(eq(OpenSSL::SSL::VERIFY_NONE))
       end
@@ -227,12 +269,37 @@ RSpec.describe(HttpLoader::Client::TargetManager) do
       end
     end
 
-    context 'with a proxy entry that cannot be parsed' do
-      let(:overrides) { { proxy_pool: ['@'] } }
+    context 'with percent-encoded proxy credentials' do
+      let(:overrides) { { proxy_pool: ['http://u:p%40ss@proxy.com'] } }
 
-      it 'raises a clear error naming it' do
-        expect { manager.http_opts_for(0, {}) }
-          .to(raise_error(ArgumentError, 'Invalid --proxy_pool entry: "@"'))
+      it('decodes them') { expect(manager.http_opts_for(0, {}).fetch(:proxy_pass)).to(eq('p@ss')) }
+    end
+  end
+
+  describe 'an invalid proxy pool' do
+    let(:overrides) { { proxy_pool: ['http://proxy.com', 'u:hunter2@proxy.com:0'] } }
+
+    it 'is rejected when the manager is built, before any connection, without showing the password' do
+      expect { manager }
+        .to(raise_error(ArgumentError, /\AInvalid --proxy_pool entry "u:\*\*\*@proxy\.com:0": its port is not/))
+    end
+  end
+
+  describe 'the address a connection goes to' do
+    before do
+      allow(HttpLoader::Client::TargetManager).to(receive(:resolve_ip).and_return(TestAddresses.ip(9)))
+    end
+
+    it 'is the resolved address of the target' do
+      expect(first_args.fetch(:ipaddr)).to(eq(TestAddresses.ip(9)))
+    end
+
+    context 'with a proxy pool' do
+      let(:overrides) { { proxy_pool: ['http://proxy.com'] } }
+
+      it 'is left to the proxy, which gets the host name', :aggregate_failures do
+        expect(first_args.fetch(:ipaddr).nil?).to(be(true))
+        expect(HttpLoader::Client::TargetManager).not_to(have_received(:resolve_ip))
       end
     end
   end

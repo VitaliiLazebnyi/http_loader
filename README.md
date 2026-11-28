@@ -1,36 +1,33 @@
-# Fiber-Native High-Concurrency Load Testing Harness
+# http_loader: Keep-Alive Connection Load Testing Harness
 
-An aggressively scalable asynchronous Ruby load testing harness built specifically to simulate, maintain, and monitor
-hundreds of thousands of active Keep-Alive connections seamlessly. By circumventing traditional `1:1` OS
-Thread-per-connection blockers and utilizing Ruby 4.0+'s native `Fiber::Scheduler` bridging to modern native loopbacks
-(`kqueue`/`epoll`), this architecture handles mammoth concurrent loads autonomously with very low CPU when idle (near
-`0%` with `--no-ping`) over just two hardware threads. Note that the default `--ping` mode fires a periodic `HEAD` per
-connection, so CPU rises with connection count and ping frequency (see `PERFORMANCE_REPORT.md`).
+`http_loader` is a Ruby command-line tool that opens many HTTP or HTTPS keep-alive connections to a target and holds
+them, while a harness prints how many connections are established and what the client and server processes cost in
+CPU, memory and threads. The client runs every connection as a fiber of the [`async`](https://github.com/socketry/async)
+gem inside one process, so the number of connections is not tied to the number of OS threads: in the runs made for
+this README each process had 2 threads at 20 and at 2,000 connections.
+
+The tool measures concurrency (how many connections stay open), not throughput. By default every connection sends a
+`HEAD` request about every 5 seconds; `--no-ping` keeps the connections silent. `PERFORMANCE_REPORT.md` holds an
+older set of measurements up to 15,000 connections.
 
 ---
 
 ## Why & When to Use This Gem?
 
-Traditional load testing tools (like `wrk`, Apache Bench, or Locust) are heavily optimized to maximize **Requests Per
-Second (RPS)** across short-lived HTTP connections. However, they struggle structurally when mathematically tasked with
-sustaining hundreds of thousands of _idle, continuous_ connections simultaneously due to Thread context-switching
-overhead or memory limits.
-
-**You need `http_loader` when your principal bottleneck is concurrency, not throughput.**
+Use `http_loader` when the question is "how many open connections does this endpoint, proxy or host accept, and what
+does each one cost", not "how many requests per second".
 
 ### Core Use Cases
 
-1.  **Testing Persistent Connections (SSE/WebSockets)**: Validating how gracefully your backend or infrastructure
-    handles 100,000+ active users holding open Event Streams, WebSockets, or Long-Polling links without doing constant
-    background work.
-2.  **Infrastructure Limitation Discovery**: Revealing hidden OS configuration ceilings before deployment, precisely
-    finding edge drops such as File Descriptor starvation (`EMFILE`), Ephemeral Port exhaustion (`EADDRNOTAVAIL`), or
-    reverse proxy RAM caps.
-3.  **Evaluating Cloud Load Balancers/Gateways**: Discovering the exact threshold where an AWS Application Load Balancer
-    or Nginx edge autonomously decides to drop idle Keep-Alive mappings to release native memory.
-4.  **Resilience & Slowloris Simulation**: Ensuring your Thread-based infrastructure (e.g. Puma) correctly maps
-    constraints and doesn't experience total thread-pool lockups when subjected to thousands of concurrent malicious
-    stalled connections gracefully holding sockets hostage.
+1.  **Idle keep-alive capacity**: Open N connections to a server and watch whether all of them are established and
+    stay established. The client speaks plain HTTP/1.1 requests (`GET`, `HEAD`) only; it has no WebSocket or
+    Server-Sent Events support.
+2.  **Operating-system limits**: The harness counts the `EMFILE` (file descriptors), `EADDRNOTAVAIL` (local ports or
+    addresses) and thread-limit errors of the client and prints them next to the table.
+3.  **Idle timeouts of load balancers and gateways**: With `--url` and `--no-ping` the client never closes a
+    connection itself, so the moment the connection count falls is the moment the other side closed them.
+4.  **Slowloris simulation**: `--slowloris_delay` sends the request headers one byte at a time and never finishes
+    them, to see how a server copes with connections that stay half-open.
 
 ---
 
@@ -38,11 +35,12 @@ overhead or memory limits.
 
 ### Strict Requirements
 
-- **Ruby 3.3+** (the gemspec requires `>= 3.3`; developed on 4.0.9). CI runs the suite on 3.3.13, 3.4.12 and 4.0.9. Any
-  Ruby with native `Fiber::Scheduler` support works.
-- **Core Gems**: `rack`, `rackup`, `falcon`, `async`, `async-http`
+- **Ruby 3.3 or newer** (the gemspec requires `>= 3.3`). CI runs the suite on 3.3.13, 3.4.12 and 4.0.9; development
+  uses 4.0.9 (`.ruby-version`).
+- **Runtime gems**: `async`, `async-http`, `falcon`, `rack`, `rackup`, `sorbet-runtime`.
+- The harness reads process statistics from `/proc` on Linux and from `ps` and `lsof` elsewhere (macOS).
 
-**Installation** You can install the project globally as a gem which exposes the `http_loader` executable:
+**Installation** Install the gem, which provides the `http_loader` executable:
 
 ```bash
 gem install http_loader
@@ -54,136 +52,209 @@ Or add it to your project via Bundler:
 bundle add http_loader
 ```
 
+From a checkout of this repository, run `bundle install` and then `bundle exec bin/http_loader`.
+
 ---
 
 ## Architecture Components
 
-The architecture relies gracefully on three decoupled components mathematically synced through environment wrappers:
+One executable has three subcommands. The harness starts the other two as child processes.
 
 ### 1. `http_loader harness` (The Orchestrator)
 
-The brain of the test. It parses constraints, artificially lifts File Descriptor caps (`setrlimit`), seamlessly manages
-process spawning, detects hardware bottlenecks in real-time, and aggressively reads Unix metrics (`ps`, `lsof`)
-translating them into a highly readable dashboard telemetry loop.
+The harness raises its own soft file-descriptor limit (`setrlimit`, inherited by its children), starts the server
+(unless `--url` is given) and the client, and then prints one table row every two seconds until the run ends (see
+[How a Run Ends](#4-how-a-run-ends)). The standard output and error of the children go to log files (see
+[Log files](#log-files)).
 
 ### 2. `http_loader server` (The Local Endpoint)
 
-Instead of relying on blocking thread platforms (like Puma), the local endpoint hosts `Rackup::Handler::Falcon`. Every
-request is answered with a minimal `200 OK` (a 2-byte `text/plain` body of `OK`) mapped strictly to the asynchronous
-reactor, keeping server-side overhead negligible while the client holds connections open.
+A [Falcon](https://github.com/socketry/falcon) server that answers every request with `200 OK` and the 2-byte
+`text/plain` body `OK`. With `--https` it serves TLS with a self-signed certificate (`CN=localhost`) that it generates
+at every start.
+
+The server listens on the loopback interface only (`127.0.0.1`, port `8080`, or `8443` with `--https`), so nothing
+outside the host can reach it. That is also how the harness starts it. To let load generators on other hosts connect,
+start it yourself on another address: `http_loader server --bind=0.0.0.0` listens on every IPv4 interface. It answers
+anyone who can reach that address, without authentication, so bind it only to a network you trust.
 
 ### 3. `http_loader client` (The Asynchronous Initiator)
 
-The client bypasses expensive `Thread.new` wrappers and deploys raw `Async` fiber blocks executing `Net::HTTP.start`. By
-utilizing `sleep`, the connections are specifically configured to never close from the client-side unless the target
-physically hangs up, guaranteeing true metric validation for idle Keep-Alive limits.
+The client opens every connection with `Net::HTTP.start` inside an `Async` fiber, sends one `GET`, and then keeps the
+connection until `--http_loader_timeout` expires or a request fails. Between requests the fiber sleeps. A close by
+the target does not end the connection by itself: the next ping is sent over a new TCP connection, without a log
+line, and with `--no-ping` the client does not notice the close at all (see `--[no-]ping`). A connection that ends
+is not opened again unless `--reopen_closed_connections` is given; when every connection has ended, the client
+exits with status 0, also when all of them failed (the errors are in `client.err`). Once it has started every
+connection, the client prints `[Client] Every connection has been started.`
 
 ---
 
 ## Detailed Command-Line Parameters
 
-You engage all functions purely through the `http_loader` executable command interface.
+**Syntax:** `http_loader harness [FLAGS...]`, `http_loader client [FLAGS...]` and
+`http_loader server [--https] [--bind=ADDRESS]`. Every subcommand prints its flags with `--help`. An invalid flag or
+value prints `Configuration Error: ...` and exits with status 1.
 
-**Syntax:** `http_loader harness [--connections_count=NUM] [FLAGS...]`
+The harness accepts every client flag and passes its whole command line on to the client. The harness itself only
+checks `--connections_count`, `--target_duration` and the entries of `--proxy_pool`; an invalid value of another
+flag makes the client exit, which the harness reports as `CLIENT PROCESS DIED` (the reason is in
+`client.stderr.log`).
 
-- `--connections_count=` (Integer, optional): The total number of TCP sessions to spawn natively across the whole test.
-  Defaults to 1000. (Must be >= 1).
-- `--https` (Flag, optional): Configures TLS/SSL context. Forces internal targets to boot securely on `8443` and
-  configures client payloads with `VERIFY_NONE`.
-- `--url=` (String, optional): Triggers **External Target Mode** (e.g. `--url=https://site1.com,https://site2.com`).
-  Harness bypasses local `http_loader server` boot sequences completely to swarm remote targets via natively
-  load-balanced round-robin.
-- `--verbose` (Flag, optional): Enables extensive verbose logging dynamically mapping TCP `Connection established` and
-  closures strictly into the Thread-safe `./logs/client.log` mutex.
-- `--[no-]ping` (Flag, optional): Toggles Keep-Alive dynamic heartbeat pings off or on (default `true`). Sends an
-  explicit `HEAD` request within the Keep-Alive tunnel routinely.
-- `--ping_period=` (Integer, optional): Time in seconds strictly bounding how often Keep-Alive fiber pings aggressively
-  repeat. Defaults to `5`.
-- `--http_loader_timeout=` (Float, optional): The strict mathematical upper-bound limit enforcing autonomous Client
-  disconnects cleanly. Defaults to `0` (mathematically infinite).
-- `--bind_ips=` (String, optional): Comma separated loopback or generic networking interfaces to sequentially map
-  outgoing sockets against. (E.g. `127.0.0.1,127.0.0.2`).
-- `--proxy_pool=` (String, optional): Comma separated proxy URIs (e.g.
-  `http://proxy1:8080,http://user:pass@proxy2:8080`) to multiplex connections through.
-- `--headers=` (String, optional): Comma separated `Key:Value` mapping of custom authorization or edge cache-bust
-  headers injected strictly bypassing CDNs.
-- `--slowloris_delay=` (Float, optional): Hijacks conventional HTTP handshakes writing raw single byte strings
-  maliciously across mathematical delays designed natively to systematically lock thread-dependent Reverse Proxies
-  cleanly.
-- `--export_json=` (String, optional): Dumps the execution telemetry including `peak_connections` and mathematically
-  evaluated OS FDs bottlenecks directly into a formatted JSON sink natively.
-- `--target_duration=` (Float, optional): Enforces a hard runtime cap structurally across the `keep-alive` processes.
-  The Harness mathematically halts explicitly once SECONDS is bypassed natively.
-- `--qps_per_connection=` (Integer, optional): Upgrades pipelines to launch active rhythmic `GET` payloads natively per
-  connected socket at RATE. A positive QPS takes precedence over ping regardless of the `--[no-]ping` flag.
-- `--connections_per_second=` (Integer, optional): Native Fiber load rate-limiter dictating explicit TCP handshake
-  delays natively avoiding `ddos`-style port clogs too early natively. Defaults to `0` (unlimited burst).
-- `--ramp_up=` (Float, optional): Systematically scales the initial spawning rate uniformly over Seconds to evade
-  trigger-based target scaling architectures like simple ASGs. Overrides static rates.
-- `--max_concurrent_connections=` (Integer, optional): Configures strict `Async::Semaphore` caps mapping active
-  concurrent sockets exactly natively. On the CLI it defaults to `--connections_count`; a `Config` built
-  programmatically defaults to `1000`.
-- `--reopen_closed_connections` (Flag, optional): Maps organic resilience loops. TCP endpoints forcefully disrupted
-  dynamically resurrect automatically via standard retry heuristics.
-- `--reopen_interval=` (Float, optional): Forces absolute temporal `sleep()` gaps before restoring dropped target loops
-  avoiding internal spin-lock CPU floods. Defaults to `5.0`.
-- `--read_timeout=` (Float, optional): Directly hooks into native `Net::HTTP` parameters forcing standard request drop
-  mechanics organically mapping. Defaults to `0` (unlimited).
-- `--user_agent=` (String, optional): Overrides all HTTP payload identities statically natively evading specific rigid
-  Bot detection infrastructures. Defaults to `Keep-Alive Test`.
-- `--jitter=` (Float, optional): Adds a mathematical `±%` randomization (e.g., `0.2` for 20%) to all sleep intervals
-  organically evading Thundering Herd bottlenecks. **Defaults to `1.0` (±100%), i.e. jitter is on by default;** pass
-  `--jitter=0` to disable it.
-- `--track_status_codes` (Flag, optional): Synchronously intercepts Keeping-Alive Pings HTTP integer responses, safely
-  logging HTTP `429` and `5xx` load balancer drops sequentially natively.
+Flags of the harness and the client:
+
+- `--connections_count=` (Integer): The number of connections the client opens. Defaults to `1000`. Must be at
+  least 1.
+- `--https` (Flag): Without `--url`, the harness starts the local server with TLS on port `8443` and the client
+  connects to `https://localhost:8443`. The certificate of the local server is self-signed, so the client does not
+  verify it (`VERIFY_NONE`). With `--url` the flag has no effect: the scheme of each URL decides.
+- `--url=` (String): One or more comma-separated target URLs (e.g. `--url=https://site1.com,https://site2.com`). The
+  harness then starts no local server, and connection number `i` goes to URL number `i modulo the URL count`. The TLS
+  certificate of every `https://` target is verified (`VERIFY_PEER`, including the host name): a connection to a
+  target with an expired, self-signed or mismatched certificate fails, and the failure is logged to `client.err`.
+- `--insecure` (Flag): Skips the TLS certificate verification of the `--url` targets, for targets with a
+  self-signed or otherwise unverifiable certificate (including `--url=https://localhost:8443`, the local server
+  addressed as an external target). The client then accepts any certificate, so a failed or intercepted TLS setup
+  goes unnoticed.
+- `--verbose` (Flag): Logs the start of the run and the opening, timeout and closing of every connection to
+  `client.log`.
+- `--[no-]ping` (Flag): On by default: every connection sends a `HEAD` request every `--ping_period` seconds. With
+  `--no-ping` a connection sends nothing after its first `GET`. As long as the target keeps the connection open,
+  every ping goes over the TCP connection that was opened at the start: the client keeps an idle connection for the
+  longest interval the jitter allows between two requests, plus 60 seconds, before it would replace it. When the
+  target has closed the connection (an idle timeout, or `Connection: close` in its answer), `Net::HTTP` opens a new
+  one for the next ping. The client neither logs nor counts that: `Real Conns` stays up and `client.err` stays
+  empty. To measure how long a target keeps an idle connection, use `--no-ping`.
+- `--ping_period=` (Float): Seconds between two pings of a connection, before jitter. Defaults to `5.0`. Must be
+  greater than 0.
+- `--http_loader_timeout=` (Float): Seconds after which the client closes a connection, counted from the moment the
+  connection was started. Defaults to `0`: never.
+- `--bind_ips=` (String): Comma-separated local IP addresses to connect from (e.g. `127.0.0.1,127.0.0.2`).
+  Connection number `i` uses address number `i modulo the address count`. An address the host does not have fails
+  with `EADDRNOTAVAIL`.
+- `--proxy_pool=` (String): Comma-separated HTTP proxies, each `[http://][user[:password]@]host[:port]` (e.g.
+  `http://proxy1:8080,http://user:pass@proxy2:8080,[::1]:3128`; the port defaults to 80). Connection number `i`
+  goes through proxy number `i modulo the proxy count`, and none goes to the target directly. A request to an
+  `http://` target is sent to the proxy with the full URL; for an `https://` target `Net::HTTP` asks the proxy for a
+  `CONNECT` tunnel to the host name of the target, which the proxy resolves (the tunnel request is tested, a
+  complete TLS session through a proxy is not). Credentials are sent as `Proxy-Authorization: Basic`. Every entry
+  is read as a URI: a user name or password that contains `@`, `:`, `/` or `%` must be percent-encoded
+  (`p%40ss` for `p@ss`). The client and the harness check every entry before anything is started; an entry that
+  is not a URI, has no host, has a port outside 1 to 65535 or names another scheme (`https://`, `socks5://`: only
+  plain HTTP proxies are supported) ends the command with a `Configuration Error` that names the entry with its
+  password replaced by `***`, and exit status 1. Proxy passwords are not written to any log. Without this flag
+  every connection goes to the target directly: the `http_proxy` environment variable is not used.
+- `--headers=` (String, repeatable): One `Key: Value` header added to every request. Repeat the flag for every
+  header (`--headers="X-A: 1" --headers="X-B: 2"`); a value may contain commas. An entry without a colon, with an
+  empty name or with a line break is skipped with a warning.
+- `--slowloris_delay=` (Float): Seconds between two bytes in Slowloris mode. Defaults to `0`: off. With a positive
+  value the client sends the request line and headers one byte at a time, never completes them, and then keeps
+  sending one random letter per delay until `--http_loader_timeout`. Pings and `--qps_per_connection` do not apply
+  in this mode.
+- `--qps_per_connection=` (Integer): Each connection sends a `GET` every `1 / RATE` seconds (before jitter) instead
+  of pings, whatever `--[no-]ping` says. Defaults to `0`: off.
+- `--connections_per_second=` (Integer): The client waits `1 / RATE` seconds between starting two connections.
+  Defaults to `0`: all connections start at once.
+- `--ramp_up=` (Float): Spreads the start of the connections evenly over this many seconds. Takes precedence over
+  `--connections_per_second`. Defaults to `0`.
+- `--max_concurrent_connections=` (Integer): The number of connections that may be open at the same time; the rest
+  wait for a free slot. On the command line it defaults to `--connections_count`; a `Client::Config` built in Ruby
+  defaults to `1000`. Must be at least 1. The client warns when it is lower than `--connections_count`.
+- `--reopen_closed_connections` (Flag): After a connection ends, for any reason, the client waits
+  `--reopen_interval` and opens it again, without end. With this flag the harness never reports an external server
+  as disconnected: the client has no connection between a close and the reopening, and the run goes on until
+  `--target_duration`, Ctrl+C or the exit of the client.
+- `--reopen_interval=` (Float): Seconds to wait before a connection is opened again, before jitter. Defaults to
+  `5.0`.
+- `--read_timeout=` (Float): Seconds the client waits for a response (`Net::HTTP#read_timeout`). A request that
+  takes longer ends the connection with `Net::ReadTimeout` in `client.err`. Defaults to `0`: no timeout.
+- `--user_agent=` (String): The `User-Agent` header. Defaults to `Keep-Alive Test`.
+- `--jitter=` (Float): Randomizes the ping, QPS, reopen and Slowloris intervals: each one is drawn uniformly from
+  `interval ± interval × jitter` and never below 0. **Defaults to `1.0` (±100%), so a `--ping_period=5` ping comes
+  anywhere between 0 and 10 seconds after the previous one;** pass `--jitter=0` for exact intervals. It does not
+  affect `--connections_per_second` and `--ramp_up`.
+- `--track_status_codes` (Flag): Logs `Upstream returned HTTP <code>` to `client.log` when a ping or QPS request is
+  answered with anything other than 2xx or 3xx. With or without this flag, such an answer ends the connection. The
+  answer to the first `GET` is not checked.
+
+Flags of the harness only (the client accepts and ignores them):
+
+- `--target_duration=` (Float): The harness stops the run after this many seconds; it checks every two seconds.
+  Defaults to `0`: no limit.
+- `--export_json=` (String): At the end of the run the harness writes a JSON report to this file (relative to the
+  current directory):
+
+```json
+{
+  "peak_connections": 5,
+  "test_duration_seconds": 12.18,
+  "errors": { "emfile": 0, "eaddrnotavail": 0, "thread_limit": 0 }
+}
+```
+
+Flags of the server: `--https` (serve TLS on `8443` instead of plain HTTP on `8080`) and `--bind=ADDRESS` (one IPv4 or
+IPv6 address to listen on; defaults to `127.0.0.1`; a network such as `127.0.0.1/8` or a bracketed `[::1]` is a
+`Configuration Error`).
+
+### Log files
+
+All log files are in the `logs/` directory of the `http_loader` installation (the checkout, or the directory of the
+installed gem), not in the current directory:
+
+- `client.log`: the `--verbose` events and the `--track_status_codes` lines;
+- `client.err`: one line per failed connection, starting with `ERROR_EMFILE`, `ERROR_EADDRNOTAVAIL`,
+  `ERROR_THREADLIMIT` or `ERROR_OTHER`;
+- `client.stdout.log`, `client.stderr.log`, `server.log`, `server.err`: the output of the processes the harness
+  started.
+
+The client empties `client.log` and `client.err` when it starts, and the harness empties them before it starts the
+client, so the errors the harness counts are those of the current run, as long as one run at a time uses the
+installation. The log directory is the same for every run: a second harness or client started from the same
+installation while the first is still running empties and then shares these files, and each harness counts the
+errors of both clients.
 
 ---
 
 ## Execution Scenarios & Code Examples
 
-### Scenario 1: Standard Plaintext Benchmarking
-
-Benchmarks connection stability against the local application using plaintext packets. Perfect for finding
-file-descriptor limitations natively.
+### Scenario 1: Plaintext Connections to the Local Server
 
 ```bash
-http_loader harness --connections_count=150000
+http_loader harness --connections_count=2000 --connections_per_second=200 --no-ping
 ```
 
-> Boots internal `http_loader server` implicitly on HTTP strictly port `8080`.
+> Starts `http_loader server` on HTTP port `8080` and opens 2,000 silent connections to it, 200 per second. Add
+> `--target_duration=60` to stop after a minute; otherwise stop with Ctrl+C.
 
-### Scenario 2: Encryption Cost Calculation
+### Scenario 2: TLS Connections to the Local Server
 
-Forces both local client/server infrastructure seamlessly into encrypted protocols using self-generated mathematical PKI
-contexts.
+The same, with TLS between the client and the local server (TLS 1.3 in the run made for this README):
 
 ```bash
 http_loader harness --connections_count=1000 --https
 ```
 
-> Boots internal `http_loader server` natively on HTTPS securely executing over port `8443`.
+> Starts `http_loader server` on HTTPS port `8443`.
 
 ### Scenario 3: External Endpoint Durability Testing
 
-Testing a foreign server (e.g., Google Maps) to determine exactly what their Keep-Alive edge restrictions natively drop
-out at.
+Opens connections to a server you name, to find out when that server closes them:
 
 ```bash
-http_loader harness --connections_count=5 --url="https://www.google.com/maps"
+http_loader harness --connections_count=5 --no-ping --url="https://example.com"
 ```
 
-> Avoids booting `http_loader server`. Metric Dashboard displays `"EXTERNAL"` for server metrics, while strictly
-> tracking `Real Conns`. (Metrics show Google enforces a strict ~240-second (4 min) idle keep-alive retention hook
-> before resetting TCP routes!).
+> Starts no `http_loader server`. The server columns of the table read `EXTERNAL`, and `Real Conns` counts the
+> connections of the client. When the target has closed every connection, the harness stops (see
+> [External Connection Timeouts](#3-external-connection-timeouts-keep-alive-death)).
 
 ### Scenario 4: Automated Orchestrator Scripts (Executors)
 
-Instead of monitoring the terminal manually indefinitely, you can write Ruby wrapper scripts to trigger tests
-sequentially or track metrics completely autonomously.
+The harness is an ordinary process, so a script can start it, stop it with `SIGINT` and read its output.
 
 #### Example A: Protocol Dual-Testing (HTTP -> HTTPS)
 
-Executes a 5-second burst test across both local protocol frameworks back-to-back:
+Runs the harness for 5 seconds over HTTP and then for 5 seconds over HTTPS:
 
 ```ruby
 require 'fileutils'
@@ -204,7 +275,7 @@ Process.wait(pid2)
 
 #### Example B: External Durability Tracking
 
-Spawns an external target and tracks how many strict seconds the target holds the socket before forcefully killing it:
+Starts the harness against an external target and reports how long it took until a table row showed 0 connections:
 
 ```ruby
 require 'fileutils'
@@ -216,11 +287,11 @@ pid = spawn(
   out: 'monitor.log',
   err: 'monitor.err'
 )
-# Wait for native initialization.
+# Wait for the first connections.
 sleep 10
 
 loop do
-  # Read the active output safely
+  # Read the table rows printed so far.
   lines = begin
     File.read('monitor.log')
   rescue StandardError
@@ -240,59 +311,64 @@ Process.kill('INT', pid)
 
 ---
 
-## 📊 Telemetry Metrics Explained
+## Telemetry Metrics Explained
 
-The `http_loader harness` dashboard prints active, real-time measurements describing exactly how the client is scaling.
+The harness prints one row every two seconds. Its columns:
 
-- **Time (UTC)**: Current absolute time in the UTC format for strict log matching.
-- **Real Conns (Real Connections)**: The number of ESTABLISHED TCP sockets owned by the active `client` process. On
-  Linux this is derived by intersecting the process's socket file descriptors with the ESTABLISHED entries in
-  `/proc/<PID>/net/tcp[6]`; on macOS it is counted from `lsof` `(ESTABLISHED)` lines. Both paths report the same thing.
-  - **Linux Fast-Path**: Bypasses external tools entirely, natively parsing symlinks directly in `/proc/<PID>/fd/` and
-    counting exclusively the descriptors returning exactly `socket:[*]`.
-  - **macOS Fallback**: Since macOS lacks `/proc` socket references natively, it polls via `lsof -p <CLIENT_PID> -n -P`
-    and mathematically counts the exact occurrences indicating the `ESTABLISHED` flag organically.
-- **Srv/Cli CPU/Thrds**: Thread counts and combined relative CPU% measured across all threads dynamically allocated to
-  each discrete process natively.
-- **Srv/Cli Mem/Conn**: Provides immediate memory budgeting statistics organically derived by dividing total physical
-  memory (RSS) by `Real Conns`.
+- **Time (UTC)**: The time of the sample, `HH:MM:SS` in UTC.
+- **Real Conns (Real Connections)**: The number of TCP sockets of the `client` process in the ESTABLISHED state.
+  - **Linux**: the socket file descriptors in `/proc/<PID>/fd/` whose inode is listed as ESTABLISHED in
+    `/proc/<PID>/net/tcp` or `tcp6`.
+  - **macOS**: the lines of `lsof -p <CLIENT_PID> -n -P` that contain `(ESTABLISHED)`.
+- **Srv CPU/Thrds**, **Cli CPU/Thrds**: The CPU usage in percent and the thread count of the process. On Linux the
+  CPU figure is the usage since the previous sample; elsewhere it is the `%cpu` of `ps`, an average that decays over
+  the life of the process.
+- **Srv Mem**, **Cli Mem**: The resident memory (RSS) of the process.
+- **Srv Mem/Conn**, **Cli Mem/Conn**: The whole RSS of the process divided by its own established connections. It
+  includes the memory the process needs without any connection (about 50 MB each in the runs for this README), so
+  it is far above the cost of one more connection when there are few connections. `N/A` means no connection.
+
+With `--url` the three server columns read `EXTERNAL`. When the client log contains OS-limit errors, a line such as
+`=> BOTTLENECK ACTIVE: [OS FDs Limit: 184 EMFILE]` follows the row; the counts are totals since the start.
 
 ---
 
 ## Hardware Limitations & Known Insights
 
-This suite effortlessly scales through software. When you finally hit a plateau, the limitation exists natively within
-the Operating System.
+The limits below come from the operating system, not from `http_loader`. The numbers were read on one machine (macOS
+27.2, Apple silicon); check your own with the commands given.
 
-### Limitations Observed During 150,000 Tests
+### Limitations Observed
 
 #### 1. Ephemeral Port Starvation (`EADDRNOTAVAIL`)
 
-- **The Error:** `=> BOTTLENECK ACTIVE: [OS Ports Limit: 924 EADDRNOTAVAIL]`
-- **The Insight:** A single networking loopback interface mapping `127.0.0.1` -> `127.0.0.1:8080` has a mathematically
-  finite amount of dynamic connection identifiers. Standard macOS endpoints run out of ephemeral sockets at strictly
-  ~`32,768` (or ~`16,384`) active connections depending on the kernel version.
-- **The Reconnection Death-Spiral:** If your target Server hits its internal File Descriptor limits (for instance,
-  dropping connections at exactly 5,000 sockets), and you run the test with `--reopen_closed_connections`, the Client
-  will aggressively retry. This cycle will exhaust all 16k available ephemeral loopback ports within seconds by dumping
-  them into `TIME_WAIT` lock, throwing `EADDRNOTAVAIL` artificially early.
-- **The Solution:** To achieve 150k endpoints effectively sourced from a singular physical piece of hardware, you must
-  dynamically generate multiple loopback addresses to expand your subnet ports implicitly:
+- **The Error:** `=> BOTTLENECK ACTIVE: [OS Ports Limit: 21 EADDRNOTAVAIL]`
+- **The Insight:** Every connection from one local address to one target address and port needs its own local port.
+  macOS hands out the ports from `net.inet.ip.portrange.first` to `net.inet.ip.portrange.last` (`49152` to `65535`,
+  that is 16,384 ports, on the test machine), so one local address cannot hold more connections than that to
+  `127.0.0.1:8080`.
+- **Reconnecting makes it worse:** A closed connection keeps its local port for a while (the TCP `TIME_WAIT`
+  state). A run that closes and reopens connections quickly, with `--reopen_closed_connections` and a short
+  `--http_loader_timeout`, therefore uses up the ports with far fewer connections open.
+- **The Solution:** Add more local addresses and spread the connections over them. On macOS:
 
 ```bash
 sudo ifconfig lo0 alias 127.0.0.2 up
 sudo ifconfig lo0 alias 127.0.0.3 up
 ```
 
-#### 2. File Descriptor Limits (`EMFILE` & Server Rejections)
+Then pass `--bind_ips=127.0.0.1,127.0.0.2,127.0.0.3`.
 
-- **The Error:** `=> BOTTLENECK ACTIVE: [OS FDs Limit: 40 EMFILE]` (Or silently dropped connections hovering exactly at
-  `~5,000` to `~10,000`)
-- **The Insight:** Operating systems heavily restrict total open file capabilities (sockets count as files natively).
-  Standard macOS limits hardcap user file descriptors roughly near 5,000 or 10,000 (`kern.maxfilesperproc`). Once the
-  Server hits this limit, it proactively rejects incoming sockets, which forces drops.
-- **The Solution:** The harness tries to execute `Process.setrlimit` dynamically to add buffers. If blocked securely by
-  native OS permissions or deep kernel limits, execute these configurations natively before the benchmark:
+#### 2. File Descriptor Limits (`EMFILE`)
+
+- **The Error:** `=> BOTTLENECK ACTIVE: [OS FDs Limit: 184 EMFILE]`
+- **The Insight:** Every connection is one file descriptor in the client and one in the server. The harness and the
+  client raise their soft limit to `--connections_count + 1024`, but not above the hard limit of the process
+  (`ulimit -Hn`); the server inherits the limit of the harness. When the limit cannot be changed they print
+  `Warning: Could not set RLIMIT_NOFILE automatically.` The example above is from a run of 400 connections under a
+  hard limit of 200: 191 connections were established and the client logged 184 `EMFILE` errors.
+- **The Solution:** Raise the hard limit of the shell and, on macOS, the kernel limits (read them with
+  `sysctl kern.maxfiles kern.maxfilesperproc`) before the run:
 
 ```bash
 sudo sysctl -w kern.maxfiles=1000000
@@ -302,106 +378,111 @@ ulimit -n 250000
 
 #### 3. External Connection Timeouts (Keep-Alive Death)
 
-- **The Behavior:** When testing foreign servers (e.g., `--url=...`), external networking edges enforce strict limits on
-  how long an idle HTTP TCP tunnel remains in `ESTABLISHED` mode.
-- **The Insight:** Because the `http_loader client` is engineered to `sleep` natively on $0.0\%$ CPU while holding the
-  socket open, it will never close the connection locally. Instead, the upstream firewall organically terminates it.
-- **The Automation:** The main `http_loader harness` pipeline automatically calculates your peak connection limits. The
-  exact moment the local OS recognizes the socket dropped natively (lapsing from `5` back down to `0`), the metric
-  dashboard natively halts itself, intercepts the timeout organically, and reports exactly how long it survived directly
-  to standard output:
+- **The Behavior:** Servers, load balancers and firewalls close a connection that has been idle for too long.
+- **The Insight:** With `--no-ping` and without `--http_loader_timeout` the client never closes a connection
+  itself, so a falling `Real Conns` means the other side closed it.
+- **The Automation:** The harness samples the established connections of the client every two seconds and tracks
+  their peak. Once connections were established and two samples in a row then find none (lapsing from `5` back down
+  to `0` and staying there), the harness prints the row of the table and the warning below, and stops. One sample
+  without a connection is not enough, and with `--reopen_closed_connections` the check is off (see that flag). The
+  check also waits until the client has started every connection (the client says so in `client.stdout.log`): with
+  `--ramp_up`, `--connections_per_second` or `--max_concurrent_connections` and a short `--http_loader_timeout`,
+  the client has no connection between two of them and nothing is wrong. The `Time (UTC)` column of the table gives
+  how long the connections survived.
 
 ```text
-[Harness] ⚠️ EXTERNAL SERVER DISCONNECTED! All TCP Keep-Alive sockets were forcefully dropped.
-[Harness] The endpoints natively survived for mathematically 242.25 seconds.
+[Harness] ⚠️ EXTERNAL SERVER DISCONNECTED!
 ```
 
-### Encryption Memory Economics
+#### 4. How a Run Ends
 
-CPU stays low over `2 Threads` when idle, but under the default `--ping` mode at scale the client and server measured
-roughly `55–70%` (see `PERFORMANCE_REPORT.md`). Tracking RAM natively produced useful deployment thresholds:
+The harness stops at `--target_duration`, on Ctrl+C, on the disconnect of the external server (above), or when one of
+its processes exits. It then says which process exited and how, in the words of its exit status:
 
-- **HTTP Constraints:** Per-connection memory overhead is workload-dependent; treat the figures in
-  `PERFORMANCE_REPORT.md` as the single measured source of truth rather than the rounded values quoted here.
-- **HTTPS Overhead:** Introducing block ciphers and OpenSSL buffers exponentially explodes user RAM requirements
-  payload. Handshakes natively forced the Client metrics out to `~166.3 KB` natively per socket, increasing overhead
-  practically by **`2.3x`**.
+```text
+[Harness] Client finished its run (pid 4242 exit 0).
+[Harness] ⚠️ CLIENT PROCESS DIED (pid 4242 exit 1)!
+[Harness] ⚠️ SERVER PROCESS DIED (pid 4241 SIGKILL (signal 9))!
+```
 
-Large HTTPS fan-outs are memory-bound; size the host from the per-connection RSS measured in `PERFORMANCE_REPORT.md` for
-your own build and target, rather than from a fixed headline number.
+The first line is the end of a run without `--reopen_closed_connections` in which every connection ended: each one
+reached `--http_loader_timeout` or failed (`client.err` lists the failures), and the client exited with status 0.
+The other two are failures; `client.stderr.log` and `server.err` say why. The exit status of the harness itself is
+0 in all three cases.
+
+### Memory and CPU
+
+`PERFORMANCE_REPORT.md` charts memory and CPU for 1 to 15,000 connections, over HTTP and HTTPS, as measured with an
+earlier version. The runs made for this README (Ruby 4.0.9, macOS 27.2, a machine busy with other work) add only
+these observations:
+
+- With 5 to 20 connections the server and the client each used 50 to 55 MB of resident memory, over HTTP and HTTPS.
+- 2,000 connections with `--no-ping` over HTTP stayed established for the whole 30-second run without an error; the
+  server used 188 MB and the client 193 MB, and `ps` reported 7 to 8% CPU for the client and 0% for the server.
+- Runs of 10,000 connections did not reach their count on that machine (the client logged failed `connect` calls),
+  so this README makes no statement about larger counts.
+
+Measure on the host and against the target you care about; the figures depend on both.
 
 ---
 
-## 🔍 Network Diagnostics & Local Telemetry
+## Network Diagnostics & Local Telemetry
 
-When tracking aggressive keep-alive behavior, native macOS/Linux Unix telemetry tools are required to ensure connections
-are actually held in memory and the OS isn't silently closing endpoints.
+Commands of the operating system that show what the connections are doing. `lsof` and `nettop` were run on macOS for
+this README; the `netstat`, `ss` and `tcpdump` commands were not.
 
 ### 1. Diagnosing Local Ports & Connection Status
 
-To view if your benchmark endpoints are genuinely active, use `lsof` (List Open Files) bounded strictly to our local
-test ports:
-
 ```bash
-# Check if Falcon successfully bound to network edges:
-lsof -i :8080 -sTCP:LISTEN
-# View all established connections originating natively against the local server:
-lsof -iTCP -sTCP:ESTABLISHED | grep ruby
+# Is the server listening on port 8080, and on which address?
+lsof -nP -iTCP:8080 -sTCP:LISTEN
+# The established connections on port 8080 (both ends are listed when client and server are local):
+lsof -nP -iTCP:8080 -sTCP:ESTABLISHED
 ```
+
+`-n` and `-P` keep `lsof` from looking up host and service names, which can be slow.
 
 ### 2. Checking Ephemeral Port Busyness (TIME_WAIT Exhaustion)
 
-As seen in extremely fast harness loops, macOS frequently traps abruptly killed sockets in `TIME_WAIT` to catch trailing
-packets. You can trace this exhaustion organically utilizing `netstat`:
-
 ```bash
-# Get strict mathematical counts of all heavily exhausted Keep-Alive sockets on your machine natively:
-netstat -an | grep TIME_WAIT | wc -l
-
-# View precisely which tests are locking loopback ports:
-netstat -anpf inet | grep 8080
+# The number of sockets in TIME_WAIT:
+netstat -an | grep -c TIME_WAIT
 ```
 
 ### 3. Monitoring Raw Connection Traffic
 
-To observe underlying physical TCP/IP byte transfer rates and verify traffic flow explicitly, utilize the `nettop`
-(macOS native) or `ss` utilities:
-
 ```bash
-# macOS native active interface inspector:
+# macOS: state and byte counters of every TCP connection, per process:
 nettop -m tcp -J state,bytes_in,bytes_out
 
-# Standard Linux Socket Statistics (SS) alternative:
-ss -tulpen | grep 8080
+# Linux: the TCP connections to or from port 8080:
+ss -tn '( sport = :8080 or dport = :8080 )'
 ```
 
 ### 4. Intercepting Payload Data (Packet Sniffing)
 
-Because `rack/falcon` serves plaintext HTTP across the loopback (over HTTP on 8080), you can sniff and intercept the
-request/response traffic — the client's periodic `HEAD` pings and the server's `200 OK` replies — at the kernel layer
-using `tcpdump`.
+The plain HTTP traffic on port `8080` (the `GET` and `HEAD` requests of the client and the `200 OK` replies of the
+server) can be read with `tcpdump`:
 
 ```bash
-# Sniff the ASCII request headers and bodies on the loopback interface, port 8080:
+# Print the packets on the loopback interface, port 8080, as ASCII (lo0 on macOS, lo on Linux):
 sudo tcpdump -i lo0 port 8080 -A
 ```
 
-_Note: You cannot intercept HTTPS (port `8443`) natively with `tcpdump` because it leverages block-cipher encryption. To
-inspect TLS loads, you would need to proxy the Ruby client bindings organically through a platform like `mitmproxy` and
-natively dump the Root CA into your macOS keychain._
+The traffic on port `8443` is encrypted, so `tcpdump` shows no requests there.
 
 ---
 
-## 🛠️ Development & Quality Gates
+## Development & Quality Gates
 
-This repository is held to a "zero warnings, zero suppressions, everything checked" standard. Every gate below runs in
-CI (each workflow ending with a warning gate that fails on any warning or deprecation in the logs) and can be run
-locally:
+Every gate below runs in CI (each workflow ends with a warning gate that fails on any warning or deprecation in the
+logs) and can be run locally:
 
 ```bash
-bundle exec rake        # spec (100% line+branch), rubocop + suppressions, sorbet, yard, reek, flay, audit
+bundle exec rake        # spec (100% line+branch), rubocop, suppressions, sorbet, yard, reek, flay, flog, debride, audit
 bundle exec rake mutant # mutation testing: every mutant must be killed (run on Ruby 3.3.x)
 bundle exec rake outdated
+script/lint.sh          # the linters and scanners of the files that are not Ruby
 ```
 
 | Gate                 | Tool                                                                                         |
@@ -411,10 +492,11 @@ bundle exec rake outdated
 | Suppression scan     | `script/forbidden_suppressions.sh` (no `rubocop:disable`, `:nocov:`, `nosec`, `T.unsafe`, …) |
 | Types                | Sorbet `srb tc` against Tapioca-generated RBIs; `lib/` is `# typed: strong`                  |
 | Docs                 | YARD (100% documented)                                                                       |
-| Smells / duplication | Reek (default configuration), Flay (mass 16, score 0) and Flog (at most 20 per method)       |
+| Smells / duplication | Reek (default configuration), Flay (mass 16, score 0), Flog (at most 20 per method), Debride |
 | Dependencies         | bundler-audit, OSV-Scanner, `npm audit` (low), outdated gate (`script/outdated_holds.yml`)   |
 | Mutation             | Mutant — every mutant killed (`.mutant.yml`)                                                 |
-| Workflows / shell    | actionlint, zizmor, ShellCheck                                                               |
+| Workflows / shell    | actionlint, zizmor, ShellCheck, shfmt                                                        |
+| Other files          | yamllint, markdownlint, typos, Taplo, editorconfig-checker                                   |
 | Secrets              | gitleaks (full history)                                                                      |
 | Container            | hadolint + Trivy image scan (fail on any fixable vulnerability of any severity)              |
 
@@ -423,10 +505,10 @@ full rules.
 
 ### Docker
 
-A `Dockerfile` (pinned to the newest `ruby:4.0.9` image by digest) and `docker-compose.yml` reproduce the Linux CI
-environment, including the native `/proc` resource-monitoring paths:
+A `Dockerfile` (the `ruby:4.0.9` image, pinned by digest) and `docker-compose.yml` run the gates on Linux, including
+the `/proc` resource-monitoring paths that macOS does not have:
 
 ```bash
-docker compose run --build --rm ci     # full gate
+docker compose run --build --rm ci     # bundle exec rake
 docker compose run --build --rm test   # rspec only
 ```

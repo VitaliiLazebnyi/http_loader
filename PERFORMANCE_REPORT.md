@@ -1,24 +1,36 @@
-# High-Concurrency Keep-Alive Performance Report (Native Bounds)
+# Keep-Alive Performance Report
 
 ## Overview
 
-This document evaluates the resource utilization of the **Ruby 4.0.2** Fiber-based client/server architecture under
-varying levels of concurrent keep-alive connections. Given the macOS strict ephemeral port limitations of `~16,383`
-single-target connections, the testing bounds here are tightly constrained to a pristine **1 to 15,000** span, ensuring
-100% stable connection validation. The step size captures granularity every 500 thresholds.
+This document records the memory and CPU of the `http_loader` client and server, as the harness reported them, for
+**1 to 15,000** connections on macOS with **Ruby 4.0.2**. The range stops at 15,000 because one local address has
+about 16,384 ephemeral ports for connections to one target on macOS. Runs were made in steps of 500 connections; the
+charts show every second step.
 
-We evaluated two protocol configurations:
+Two configurations were measured:
 
 1.  **Plaintext HTTP**
-2.  **Encrypted HTTPS** (TLS 1.3 with a dynamic local certificate generated in memory)
+2.  **Encrypted HTTPS** (TLS with the self-signed certificate the local server generates at start)
+
+### Status of These Numbers
+
+- They were measured with an earlier version of the code and have not been repeated since. The commands, the flags
+  (in particular whether pings were on) and the machine are not recorded here.
+- The report does not record whether `Real Conns` reached the nominal count at every step. Memory and CPU are flat
+  between 4,000 and 10,000 connections in every chart, which they would not be if the number of established
+  connections had kept growing.
+- The table in section 2 and the charts disagree. From the first to the last point of the charts, memory grows by
+  about 44 KB (HTTP) and 22 KB (HTTPS) per connection in the server, and by about 28 KB (HTTP) and 41 KB (HTTPS) per
+  connection in the client. The charts also show about 38 MB for a client with one connection, not 28 MB.
+
+Treat the figures as a record of one series of runs, and measure again before sizing a host from them.
 
 ## Resource Breakdown: Environment vs. Connection Overhead
 
 ### 1. Environment Baseline Setup
 
-- **Server Environment Cost**: ~45.0 MB (Framework boot, routing setup, reactor initialization)
-- **Client Environment Cost**: ~28.0 MB (Async reactor initialization, socket pool setup) _These base values remain
-  constant regardless of the number of established sockets._
+- **Server Environment Cost**: ~45.0 MB (the server process before any connection)
+- **Client Environment Cost**: ~28.0 MB (the client process before any connection)
 
 ### 2. Per-Connection Resource Footprint
 
@@ -27,12 +39,11 @@ We evaluated two protocol configurations:
 | **Server Socket** | ~55.0 KB / conn  | ~60-80.0 KB / conn    |
 | **Client Socket** | ~38.0 KB / conn  | ~45.0 KB / conn       |
 
-- **Server Socket**: Ruby 4.0.2 overhead per Fiber. HTTPS incorporates varying handshake/memory caching margins.
-- **Client Socket**: Efficient Epoll mappings.
+Both rows are resident memory per established connection, as recorded when the report was first written.
 
 ---
 
-## 📈 Performance Graphs
+## Performance Graphs
 
 ### 1. Memory Scalability
 
@@ -86,16 +97,18 @@ xychart-beta
     line "HTTPS" [0.0, 0.7, 7.0, 69.7, 70.3, 70.7, 69.2, 69.2, 69.8, 67.3, 68.8, 68.6, 64.4, 70.2, 68.3, 70.7]
 ```
 
-**Conclusion**: At explicitly valid connection limits safely avoiding macOS starvation traps, memory scales flawlessly
-and completely predictably in a linear curve corresponding strictly to socket allocations per-fiber.
+**What the charts show**: Memory grows with the connection count up to about 4,000 connections, stays level up to
+about 10,000 and grows again up to 15,000. CPU rises steeply between 2,000 and 4,000 connections and then stays
+between about 25% and 70%, depending on the process and the protocol. See "Status of These Numbers" above for what
+that does and does not prove.
 
 ---
 
-## 🔬 Deep Profiling (Code & Memory Structures)
+## Deep Profiling (Code & Memory Structures)
 
 ### Ruby Method Execution Tracking (RubyProf)
 
-_This captures the most expensive Ruby method branches when instantiating fiber-bound TCP Keep-Alive sockets natively._
+_The most expensive Ruby methods while the client opens keep-alive connections._
 
 > **Note:** The two wall-time RubyProf runs below (total ≈ 9.8 ms each over two fibers) produced only header/legend
 > output — the per-method rows were not retained in this report. Regenerate them with `ruby-prof` against a live client
@@ -103,8 +116,7 @@ _This captures the most expensive Ruby method branches when instantiating fiber-
 
 ### Memory & Object Allocation Footprint (MemoryProfiler)
 
-_This captures the explicit internal structures and String/Hash allocations maintained by `Net::HTTP` per asynchronous
-cycle._
+_The allocations of a profiled client run, by gem, file and line (MemoryProfiler output)._
 
 ```text
 Total allocated: 1.17 MB (12588 objects)
