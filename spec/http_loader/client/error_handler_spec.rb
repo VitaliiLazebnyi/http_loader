@@ -63,6 +63,16 @@ RSpec.describe(HttpLoader::Client::ErrorHandler) do
       expect(logger).to(have_received(:error).with("[Client 4] ERROR_THREADLIMIT: #{err.message}"))
     end
 
+    it 'points a TLS failure to --insecure, as an ERROR_OTHER' do
+      client.handle_err(5, OpenSSL::SSL::SSLError.new('certificate verify failed'))
+      expect(logger).to(
+        have_received(:error).with(
+          '[Client 5] ERROR_OTHER: certificate verify failed ' \
+            '(TLS failure; --insecure skips certificate verification)'
+        )
+      )
+    end
+
     it 'falls back to ERROR_OTHER for unrecognised errors' do
       client.handle_err(2, StandardError.new('custom msg'))
       expect(logger).to(have_received(:error).with('[Client 2] ERROR_OTHER: custom msg'))

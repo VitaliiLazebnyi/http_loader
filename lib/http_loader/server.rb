@@ -30,9 +30,10 @@ module HttpLoader
       end
     private_constant :RackApp
 
-    # The address that binds every IPv4 interface (INADDR_ANY), so that remote load generators can connect.
-    BIND_ADDRESS = T.let(IPAddr.new(Socket::INADDR_ANY, Socket::AF_INET).to_s, String)
-    private_constant :BIND_ADDRESS
+    # The IPv4 loopback address (INADDR_LOOPBACK), which the server listens on unless told otherwise: only
+    # processes of this host can connect.
+    LOOPBACK = T.let(IPAddr.new(Socket::INADDR_LOOPBACK, Socket::AF_INET).to_s, String)
+    public_constant :LOOPBACK
 
     # A self-signed TLS context for localhost, with a new 2048-bit RSA key.
     #
@@ -50,10 +51,13 @@ module HttpLoader
     #
     # @param https [Boolean] whether to serve HTTPS (on 8443, with an ephemeral self-signed certificate) rather
     #   than plain HTTP (on 8080)
+    # @param bind [String] the IP address to listen on: the loopback one unless remote load generators have to
+    #   connect (0.0.0.0 listens on every IPv4 interface)
     # @return [void]
-    sig { params(https: T::Boolean).void }
-    def initialize(https:)
+    sig { params(https: T::Boolean, bind: String).void }
+    def initialize(https:, bind: LOOPBACK)
       @https = https
+      @bind = bind
       @app = T.let(
         proc do |_env|
           [200, { 'content-type' => 'text/plain', 'content-length' => '2' }, ['OK']]
@@ -62,7 +66,7 @@ module HttpLoader
       )
     end
 
-    # Serves until interrupted: HTTPS on 8443, or plain HTTP on 8080.
+    # Serves until interrupted: HTTPS on 8443, or plain HTTP on 8080, on the address given as `bind`.
     #
     # @return [void]
     sig { void }
@@ -145,7 +149,7 @@ module HttpLoader
     # @return [Falcon::Server] internally mapped interface natively wrapping the app
     sig { params(port: Integer, context: OpenSSL::SSL::SSLContext).returns(::Falcon::Server) }
     def build_falcon_server(port, context)
-      endpoint = IO::Endpoint.tcp(BIND_ADDRESS, port)
+      endpoint = IO::Endpoint.tcp(@bind, port)
       secure = IO::Endpoint::SSLEndpoint.new(endpoint, ssl_context: context)
       adapter = Protocol::Rack::Adapter.new(@app)
       Falcon::Server.new(adapter, secure, protocol: Async::HTTP::Protocol::HTTP1, scheme: 'https')
@@ -158,7 +162,7 @@ module HttpLoader
     sig { params(port: Integer).void }
     def start_plaintext(port)
       puts("[Server] Binding natively to plaintext HTTP over port #{port}")
-      Rackup::Handler::Falcon.run(@app, Host: BIND_ADDRESS, Port: port) do |_server|
+      Rackup::Handler::Falcon.run(@app, Host: @bind, Port: port) do |_server|
         setup_interrupt { exit(0) }
       end
     end

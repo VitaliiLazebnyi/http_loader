@@ -3,6 +3,7 @@
 
 # Copyright (c) 2026 Vitalii Lazebnyi
 
+require 'openssl'
 require 'sorbet-runtime'
 
 # Primary namespace for the load testing framework.
@@ -40,6 +41,7 @@ module HttpLoader
         when Errno::EMFILE then "ERROR_EMFILE: #{err}"
         when Errno::EADDRNOTAVAIL then 'ERROR_EADDRNOTAVAIL: Ephemeral port limit reached.'
         when ThreadError, Errno::EAGAIN then "ERROR_THREADLIMIT: #{err}"
+        when OpenSSL::SSL::SSLError then "ERROR_OTHER: #{err} (TLS failure; --insecure skips certificate verification)"
         else "ERROR_OTHER: #{err}"
         end
       end

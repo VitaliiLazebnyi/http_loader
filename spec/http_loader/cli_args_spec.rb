@@ -35,19 +35,71 @@ RSpec.describe(HttpLoader::CliArgs) do
     end
   end
 
-  describe '.server_https?' do
-    it('is false without --https') { expect(HttpLoader::CliArgs.server_https?([])).to(be(false)) }
-    it('is true with --https') { expect(HttpLoader::CliArgs.server_https?(['--https'])).to(be(true)) }
+  describe '.server_options' do
+    it 'defaults to plain HTTP on the loopback interface' do
+      expect(HttpLoader::CliArgs.server_options([])).to(eq(https: false, bind: TestAddresses.loopback))
+    end
+
+    it 'serves HTTPS with --https' do
+      expect(HttpLoader::CliArgs.server_options(['--https'])).to(eq(https: true, bind: TestAddresses.loopback))
+    end
+
+    it 'listens on the IPv4 address given with --bind' do
+      expect(HttpLoader::CliArgs.server_options(["--bind=#{TestAddresses.wildcard}"]))
+        .to(eq(https: false, bind: TestAddresses.wildcard))
+    end
+
+    it 'listens on the IPv6 address given with --bind' do
+      expect(HttpLoader::CliArgs.server_options(["--bind=#{TestAddresses.ipv6(1)}"]))
+        .to(eq(https: false, bind: TestAddresses.ipv6(1)))
+    end
+
+    it 'rejects a --bind value that is not an IP address' do
+      expect { HttpLoader::CliArgs.server_options(['--bind=example.test']) }
+        .to(raise_error(OptionParser::InvalidArgument, 'invalid argument: --bind=example.test'))
+    end
+
+    it 'removes the parsed flags from argv, and leaves the defaults as they were', :aggregate_failures do
+      argv = ['--https', "--bind=#{TestAddresses.wildcard}", 'rest']
+      HttpLoader::CliArgs.server_options(argv)
+      expect(argv).to(eq(['rest']))
+      expect(HttpLoader::CliArgs::SERVER_DEFAULTS).to(eq(https: false, bind: TestAddresses.loopback))
+    end
 
     it 'rejects another flag' do
-      expect { HttpLoader::CliArgs.server_https?(['--bogus']) }
+      expect { HttpLoader::CliArgs.server_options(['--bogus']) }
         .to(raise_error(OptionParser::InvalidOption))
     end
 
-    it 'documents --https in the server usage' do
-      help = /\AUsage: http_loader server \[options\]\n.*--https +Serve over HTTPS with an ephemeral self-signed/m
-      expect { HttpLoader::CliArgs.server_https?(['--help']) }
+    it 'documents --https and --bind in the server usage' do
+      help = "Usage: http_loader server [options]\n        " \
+        "--https                      Serve over HTTPS with an ephemeral self-signed certificate\n        " \
+        "--bind=ADDRESS               IP address to listen on (default: 127.0.0.1; 0.0.0.0: every interface)\n"
+      expect { HttpLoader::CliArgs.server_options(['--help']) }
         .to(output(help).to_stdout.and(raise_error(SystemExit)))
+    end
+  end
+
+  describe HttpLoader::CliArgs::BindAddress do
+    it 'returns an IPv4 address as given' do
+      expect(HttpLoader::CliArgs::BindAddress.parse(TestAddresses.ip(7))).to(eq(TestAddresses.ip(7)))
+    end
+
+    it 'rejects anything else, naming the value' do
+      expect { HttpLoader::CliArgs::BindAddress.parse('localhost') }
+        .to(raise_error(OptionParser::InvalidArgument, 'invalid argument: localhost'))
+    end
+
+    it 'rejects a network: an address with a prefix length' do
+      expect { HttpLoader::CliArgs::BindAddress.parse("#{TestAddresses.loopback}/8") }
+        .to(raise_error(OptionParser::InvalidArgument, "invalid argument: #{TestAddresses.loopback}/8"))
+    end
+
+    it 'rejects a bracketed IPv6 address', :aggregate_failures do
+      ["[#{TestAddresses.ipv6(1)}", "#{TestAddresses.ipv6(1)}]"].each do |value|
+        expect { HttpLoader::CliArgs::BindAddress.parse(value) }
+          .to(raise_error(OptionParser::InvalidArgument, "invalid argument: #{value}"))
+      end
     end
   end
 
@@ -75,6 +127,7 @@ RSpec.describe(HttpLoader::CliArgs) do
         'Per-connection QPS cap',
         'Repeatable Key: Value header',
         'Slowloris byte gap in seconds',
+        'Skip TLS certificate verification of --url targets',
         'Accepted but ignored by the client subprocess',
         'Accepted but ignored; honoured by the harness only'
       ]
@@ -135,6 +188,10 @@ RSpec.describe(HttpLoader::CliArgs) do
     it 'parses the slowloris flags' do
       expect(CliParsing.client(['--qps_per_connection=7', '--slowloris_delay=0.2']))
         .to(eq(headers: {}, qps_per_connection: 7, slowloris_delay: 0.2))
+    end
+
+    it 'parses --insecure' do
+      expect(CliParsing.client(['--insecure'])).to(eq(headers: {}, insecure: true))
     end
 
     it 'accepts but discards --export_json and --target_duration (the client ignores them)' do
@@ -223,7 +280,8 @@ RSpec.describe(HttpLoader::CliArgs) do
         'Use HTTPS natively',
         'Comma-separated target URLs',
         'Write the JSON run report to FILE',
-        'Stop after S seconds'
+        'Stop after S seconds',
+        'Reopen closed connections'
       ]
       help = CliParsing.harness_help
       expect(descriptions.reject { |description| help.include?(description) }).to(eq([]))
@@ -239,6 +297,10 @@ RSpec.describe(HttpLoader::CliArgs) do
         .to(eq(export_json: 'out.json', target_duration: 30.0))
     end
 
+    it 'records that the client reopens closed connections' do
+      expect(CliParsing.harness(['--reopen_closed_connections'])).to(eq(reopen_closed_connections: true))
+    end
+
     it 'tolerates every client-only flag without recording or rejecting it' do
       client_flags = %W[
         --verbose
@@ -247,7 +309,6 @@ RSpec.describe(HttpLoader::CliArgs) do
         --http_loader_timeout=1
         --connections_per_second=1
         --max_concurrent_connections=1
-        --reopen_closed_connections
         --reopen_interval=1
         --read_timeout=1
         --user_agent=A
@@ -255,16 +316,24 @@ RSpec.describe(HttpLoader::CliArgs) do
         --track_status_codes
         --ramp_up=1
         --bind_ips=#{TestAddresses.ip(1)}
-        --proxy_pool=http://p
         --qps_per_connection=1
         --headers=A:1
         --slowloris_delay=1
+        --insecure
       ]
       expect(CliParsing.harness(client_flags + ['--connections_count=5'])).to(eq(connections: 5))
     end
 
+    it 'records the proxy pool, which the harness checks before it starts the client' do
+      expect(CliParsing.harness(['--proxy_pool=http://p1, p2:81'])).to(eq(proxy_pool: ['http://p1', 'p2:81']))
+    end
+
+    it 'does not merely tolerate --proxy_pool' do
+      expect(HttpLoader::CliArgs::HarnessParser::IGNORED_CLIENT_FLAGS.grep(/proxy/)).to(eq([]))
+    end
+
     it 'lists every client-only flag the harness must tolerate' do
-      expected = %w[--verbose --headers=LIST --slowloris_delay=S]
+      expected = %w[--verbose --headers=LIST --slowloris_delay=S --insecure]
       expect(expected & HttpLoader::CliArgs::HarnessParser::IGNORED_CLIENT_FLAGS).to(eq(expected))
     end
   end
@@ -333,6 +402,12 @@ RSpec.describe(HttpLoader::CliArgs) do
         expect(argv).to(eq([]))
       end
 
+      it 'records --reopen_closed_connections and still forwards it to the client', :aggregate_failures do
+        config = HttpLoader::CliArgs::HarnessOptions.parse(['--reopen_closed_connections'])
+        expect(config.reopen_closed_connections).to(be(true))
+        expect(config.client_args).to(eq(['--reopen_closed_connections']))
+      end
+
       it 'names the harness subcommand in its usage banner' do
         expect { HttpLoader::CliArgs::HarnessOptions.parse(['--help']) }
           .to(output(/\AUsage: http_loader harness \[options\]\n/).to_stdout.and(raise_error(SystemExit)))
@@ -348,7 +423,9 @@ RSpec.describe(HttpLoader::CliArgs) do
           'use_https' => false,
           'client_args' => ['--verbose'],
           'export_json' => 'run.json',
-          'target_duration' => 0.0
+          'target_duration' => 0.0,
+          'reopen_closed_connections' => false,
+          'proxy_pool' => []
         ))
     end
 

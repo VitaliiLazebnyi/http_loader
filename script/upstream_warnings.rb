@@ -16,7 +16,7 @@ module UpstreamWarnings
   # The pattern of the first line of a warning that `file` (a path below the gems directory, starting with the gem
   # name and version) emits.
   #
-  # @param file [String] e.g. "yard-0.9.45/lib/yard/cli/yardoc.rb"
+  # @param file [String] e.g. "yard-0.9.46/lib/yard/cli/yardoc.rb"
   # @param message [String] a regular expression source matching the message, after "warning: "
   # @return [Regexp] the pattern
   def self.upstream(file, message)
@@ -29,12 +29,14 @@ module UpstreamWarnings
     # its non-blocking file IO through it. The warning names the caller's line, so only the message is matched.
     /: warning: IO::Buffer is experimental and both the Ruby and C interface may change in the future!\z/ =>
       'io-event (async) on Ruby 4.0',
+    # RubyGems 4.1.1, which CI installs (`rubygems: latest`): the nested `bundle install` of `rake typecheck` gives
+    # Gem::Specification objects their instance variables in differing orders. The file is RubyGems' own, outside
+    # the gems directory, so its path carries no version.
+    %r{/rubygems/specification\.rb:\d+: warning: The class Gem::Specification reached 8 shape variations,} =>
+      'RubyGems 4.1.1',
     # A runtime dependency: Falcon's HTTP layer assigns `rescue => error` without using `error`.
     upstream('protocol-http-0.72.1/lib/protocol/http/body/streamable.rb', 'assigned but unused variable - error') =>
       'protocol-http 0.72.1',
-    # rubocop-md parses the Markdown files with kramdown: a regular expression of its parser.
-    upstream('kramdown-2.5.2/lib/kramdown/parser/base.rb', 'character class has duplicated range: .*') =>
-      'kramdown 2.5.2',
     # `tapioca gem`: Tapioca redefines Kernel#exit and #abort on purpose.
     upstream('tapioca-0.20.0/lib/tapioca/runtime/helpers.rb', 'method redefined; discarding old (exit|abort)') =>
       'tapioca 0.20.0',
@@ -43,18 +45,14 @@ module UpstreamWarnings
       'bundler-audit-0.9.3/lib/bundler/audit/cli/thor_ext/shell/basic/say_error.rb',
       'method redefined; discarding old say_error'
     ) => 'bundler-audit 0.9.3',
-    # `yard stats`: YARD sets the default encodings of the process, and has a redundant regular expression.
-    upstream('yard-0.9.45/lib/yard/cli/yardoc.rb', 'setting Encoding\.default_(internal|external)') =>
-      'yard 0.9.45',
-    upstream(
-      'yard-0.9.45/lib/yard/templates/helpers/markup/hybrid_markdown.rb',
-      'character class has duplicated range'
-    ) => 'yard 0.9.45',
+    # `yard stats`: YARD sets the default encodings of the process.
+    upstream('yard-0.9.46/lib/yard/cli/yardoc.rb', 'setting Encoding\.default_(internal|external)') =>
+      'yard 0.9.46',
     # rubocop-yard parses the YARD tags with YARD, whose types_explainer.rb defines #create_type twice.
-    upstream('yard-0.9.45/lib/yard/tags/types_explainer.rb', 'method redefined; discarding old create_type') =>
-      'yard 0.9.45',
+    upstream('yard-0.9.46/lib/yard/tags/types_explainer.rb', 'method redefined; discarding old create_type') =>
+      'yard 0.9.46',
     # `yard stats`: yard-sorbet 0.9.0, loaded as a YARD plugin, requires yard.rb while yard.rb is still loading.
-    %r{warning: loading in progress, circular require considered harmful - \S+/gems/yard-0\.9\.45/lib/yard\.rb\z} =>
+    %r{warning: loading in progress, circular require considered harmful - \S+/gems/yard-0\.9\.46/lib/yard\.rb\z} =>
       'yard-sorbet 0.9.0'
   }.freeze
   public_constant :KNOWN

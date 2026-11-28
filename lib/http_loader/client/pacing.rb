@@ -29,6 +29,16 @@ module HttpLoader
         [0.0, base_seconds + rand(-variance..variance)].max
       end
 
+      # The longest interval the jitter can make of a base interval: the base plus its whole spread.
+      #
+      # @param base_seconds [Float] the base sleep interval
+      # @param jitter [Float] the jitter factor
+      # @return [Float] the upper bound of #jittered_interval for these arguments
+      sig { params(base_seconds: Float, jitter: Float).returns(Float) }
+      def self.longest_interval(base_seconds, jitter)
+        base_seconds + (base_seconds * jitter)
+      end
+
       # Seconds left before a keep-alive deadline, or nil when the lifetime is unbounded
       # (`timeout <= 0`). Used to cap each heartbeat sleep so a connection never overruns its
       # deadline by up to a full (jittered) interval.

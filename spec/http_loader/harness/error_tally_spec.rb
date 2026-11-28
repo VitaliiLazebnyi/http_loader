@@ -24,6 +24,27 @@ RSpec.describe(HttpLoader::Harness::ErrorTally) do
     end
   end
 
+  describe '.clear' do
+    let(:logs) { %w[client.log client.err].map { |name| File.join(log_dir, name) } }
+
+    it 'empties both client logs' do
+      logs.each { |path| File.write(path, "ERROR_EMFILE\n") }
+      HttpLoader::Harness::ErrorTally.clear(log_dir)
+      expect(logs.map { |path| File.read(path) }).to(eq(['', '']))
+    end
+
+    it 'creates the logs that do not exist' do
+      HttpLoader::Harness::ErrorTally.clear(log_dir)
+      expect(logs.map { |path| File.size(path) }).to(eq([0, 0]))
+    end
+
+    it 'leaves a tally of that directory with nothing to count' do
+      File.write(logs.fetch(1), "ERROR_EMFILE\n")
+      HttpLoader::Harness::ErrorTally.clear(log_dir)
+      expect(tally.counts.fetch(:emfile)).to(eq(0))
+    end
+  end
+
   describe '#counts' do
     it 'starts every metric at zero, while the logs do not exist' do
       expect(tally.counts).to(eq(emfile: 0, eaddr_count: 0, thread_errors: 0))

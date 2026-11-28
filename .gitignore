@@ -33,6 +33,9 @@ doc/
 
 # Mutant local result cache
 /.mutant/
+# Mutation testing leaves empty client logs in the current directory: the mutations of the log directory path
+# make the code create them there (`client.log` is already covered by `*.log`). The tool itself only writes to logs/.
+/client.err
 
 # Linters installed by script/install_tools.sh, and the output of script/check
 /tmp/

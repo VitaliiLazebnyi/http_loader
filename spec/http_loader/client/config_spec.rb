@@ -6,6 +6,20 @@
 require 'spec_helper'
 
 RSpec.describe(HttpLoader::Client::Config) do
+  describe '#request_interval' do
+    it 'is the ping period without a QPS rate' do
+      expect(ConfigFactory.client(ping_period: 3.0).request_interval).to(eq(3.0))
+    end
+
+    it 'is 1 / rate under a QPS rate, whatever the ping period' do
+      expect(ConfigFactory.client(ping_period: 3.0, qps_per_connection: 4).request_interval).to(eq(0.25))
+    end
+
+    it 'is a whole second at one request per second' do
+      expect(ConfigFactory.client(ping_period: 3.0, qps_per_connection: 1).request_interval).to(eq(1.0))
+    end
+  end
+
   describe '#validate' do
     it 'accepts a well-formed configuration without raising' do
       expect { ConfigFactory.client.validate }
@@ -84,6 +98,27 @@ RSpec.describe(HttpLoader::Client::Config) do
         expect { ConfigFactory.client(connections: 1, max_concurrent_connections: 2).validate }
           .not_to(output.to_stderr)
       end
+    end
+  end
+
+  describe '#tls_verify_mode' do
+    it 'verifies the certificate of the --url targets' do
+      expect(ConfigFactory.client(target_urls: ['https://example.test']).tls_verify_mode)
+        .to(eq(OpenSSL::SSL::VERIFY_PEER))
+    end
+
+    it 'accepts any certificate of theirs with --insecure' do
+      expect(ConfigFactory.client(target_urls: ['https://example.test'], insecure: true).tls_verify_mode)
+        .to(eq(OpenSSL::SSL::VERIFY_NONE))
+    end
+
+    it 'accepts the self-signed certificate of the bundled local server' do
+      expect(ConfigFactory.client(use_https: true).tls_verify_mode).to(eq(OpenSSL::SSL::VERIFY_NONE))
+    end
+
+    it 'verifies unless a Config is built with insecure: true' do
+      expect(HttpLoader::Client::Config.new(connections: 1, target_urls: ['https://example.test']).tls_verify_mode)
+        .to(eq(OpenSSL::SSL::VERIFY_PEER))
     end
   end
 
