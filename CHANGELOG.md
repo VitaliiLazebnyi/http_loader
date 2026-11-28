@@ -64,6 +64,11 @@ All notable changes to this project are documented in this file. The format is b
 - Dependencies updated to their newest releases (2026-11-07): rack 3.2.8, sorbet and sorbet-runtime 0.6.13645, rubocop
   1.92.2, rubocop-md 3.0.0, RSpec 3.13.x patch releases, Bundler 4.0.24, the `ruby:4.0.9` base image digest, Trivy
   0.76.2, and the pinned `ruby/setup-ruby`, `github/codeql-action` and `zizmorcore/zizmor-action` SHAs.
+- Dependencies updated again (2026-11-29): rack 3.2.9, json 3.2.0, sorbet and sorbet-runtime 0.6.13729, rubocop
+  1.93.0, rubocop-ast 1.54.0, rubocop-rspec 3.11.0, rubocop-yard 1.4.0, yard 0.9.46, kramdown 2.6.1, flay 2.14.5,
+  flog 4.10.0, parser 3.3.14.0, the dry-rb patch releases, the `ruby:4.0.9` base image digest, markdownlint-cli2
+  0.24.1, typos 1.52.2, and the pinned `step-security/harden-runner`, `ruby/setup-ruby` and
+  `actions/dependency-review-action` SHAs.
 - The code meets Reek's default configuration (every detector, default limits), Flay's default mass (16) and a Flog
   limit of 20 per method, as the sibling gems do. The public API changed with it:
   - `Server.new(https:)` chooses HTTPS (on 8443) or plain HTTP (on 8080), and `Server#start` takes no arguments.
