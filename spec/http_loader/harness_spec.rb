@@ -356,6 +356,7 @@ RSpec.describe(HttpLoader::Harness) do
     it 'is false when no external target is configured' do
       cfg = HttpLoader::Harness::Config.new(connections: 1, target_urls: [], export_json: nil)
       local = HttpLoader::Harness.new(cfg)
+      allow(local.pm).to(receive(:client_started_all?).and_return(true))
       [100, 0, 0].each { |sample| local.instance_variable_get(:@telemetry).observe(sample) }
       expect(local.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
     end
@@ -365,6 +366,7 @@ RSpec.describe(HttpLoader::Harness) do
         connections: 1, target_urls: ['http://localhost'], reopen_closed_connections: true
       )
       reopening = HttpLoader::Harness.new(cfg)
+      allow(reopening.pm).to(receive(:client_started_all?).and_return(true))
       [100, 0, 0].each { |sample| reopening.instance_variable_get(:@telemetry).observe(sample) }
       expect(reopening.__send__(:missing_socket?, 0, StatsFactory.stats)).to(be(false))
     end
