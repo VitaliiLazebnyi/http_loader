@@ -28,7 +28,7 @@ RUN apt-get update \
 # matches the Gemfile.lock "BUNDLED WITH" pin.
 COPY Gemfile Gemfile.lock http_loader.gemspec ./
 COPY lib/http_loader/version.rb lib/http_loader/version.rb
-RUN gem install bundler:4.0.24 --no-document \
+RUN gem install bundler:4.1.2 --no-document \
   && bundle install
 
 # The ruby:4.0.10 base image ships json 2.18.3 as a default gem (CVE-2026-33210, CVE-2026-54696). The bundle
