@@ -16,10 +16,10 @@ WORKDIR /app
 
 # The base image is built weekly at best, and Debian's security updates (imagemagick, zstd, shadow and
 # many more) land in between: the Trivy scan of the Docker workflow rejects every fixable vulnerability, 1,489 of
-# them on 2026-12-12 even with the newest 4.0.10 digest. Upgrading the installed packages is the only fix that does
+# them on 2026-12-12 even with the newest 4.0.10 digest. Upgrading every installed package is the only fix that does
 # not need a pin per package; this layer can go once the official image is rebuilt on the updates.
 RUN apt-get update \
-  && apt-get upgrade --yes --no-install-recommends \
+  && apt-get dist-upgrade --yes --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies in a cacheable layer keyed only on the gem manifests, so editing
