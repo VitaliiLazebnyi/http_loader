@@ -1,16 +1,16 @@
 ---
 # Gems that are deliberately NOT at their newest release because an upstream gemspec forbids it.
 # `rake outdated` fails for any other outdated gem, and for a hold that is no longer needed.
-# Each entry quotes the exact blocking constraint (checked against rubygems.org on 2026-11-29).
+# Each entry quotes the exact blocking constraint (checked against rubygems.org on 2026-12-12).
 
 diff-lcs:
   blocked_by:
     - 'rspec-expectations 3.13.6: diff-lcs >= 1.2.0, < 2.0'
     - 'rspec-mocks 3.13.9: diff-lcs >= 1.2.0, < 2.0'
-  newest: 2.0.0
+  newest: 2.1.0
 prism:
   blocked_by:
     - 'debride 1.15.2: prism ~> 1.7'
     - 'rbi 0.5.0: prism ~> 1.0'
-  newest: 2.1.0
+  newest: 2.3.0
 ...

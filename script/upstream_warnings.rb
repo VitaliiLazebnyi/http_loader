@@ -16,7 +16,7 @@ module UpstreamWarnings
   # The pattern of the first line of a warning that `file` (a path below the gems directory, starting with the gem
   # name and version) emits.
   #
-  # @param file [String] e.g. "yard-0.9.46/lib/yard/cli/yardoc.rb"
+  # @param file [String] e.g. "yard-0.9.47/lib/yard/cli/yardoc.rb"
   # @param message [String] a regular expression source matching the message, after "warning: "
   # @return [Regexp] the pattern
   def self.upstream(file, message)
@@ -46,13 +46,13 @@ module UpstreamWarnings
       'method redefined; discarding old say_error'
     ) => 'bundler-audit 0.9.3',
     # `yard stats`: YARD sets the default encodings of the process.
-    upstream('yard-0.9.46/lib/yard/cli/yardoc.rb', 'setting Encoding\.default_(internal|external)') =>
-      'yard 0.9.46',
+    upstream('yard-0.9.47/lib/yard/cli/yardoc.rb', 'setting Encoding\.default_(internal|external)') =>
+      'yard 0.9.47',
     # rubocop-yard parses the YARD tags with YARD, whose types_explainer.rb defines #create_type twice.
-    upstream('yard-0.9.46/lib/yard/tags/types_explainer.rb', 'method redefined; discarding old create_type') =>
-      'yard 0.9.46',
+    upstream('yard-0.9.47/lib/yard/tags/types_explainer.rb', 'method redefined; discarding old create_type') =>
+      'yard 0.9.47',
     # `yard stats`: yard-sorbet 0.9.0, loaded as a YARD plugin, requires yard.rb while yard.rb is still loading.
-    %r{warning: loading in progress, circular require considered harmful - \S+/gems/yard-0\.9\.46/lib/yard\.rb\z} =>
+    %r{warning: loading in progress, circular require considered harmful - \S+/gems/yard-0\.9\.47/lib/yard\.rb\z} =>
       'yard-sorbet 0.9.0'
   }.freeze
   public_constant :KNOWN

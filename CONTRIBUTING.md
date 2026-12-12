@@ -4,7 +4,7 @@ Bug reports and pull requests are welcome on GitHub at <https://github.com/Vital
 
 ## Getting started
 
-The repository develops on the Ruby in `.ruby-version` (4.0.9); Ruby 3.3 and newer are supported.
+The repository develops on the Ruby in `.ruby-version` (4.0.10); Ruby 3.3 and newer are supported.
 
 ```bash
 bundle install
