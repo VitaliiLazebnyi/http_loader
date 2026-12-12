@@ -5,7 +5,7 @@
 # Pinned by digest to the newest 4.0.10 release; Dependabot flags drift. The ruby:4.0.9 image is no longer rebuilt
 # since Ruby 4.0.10 was released, so it no longer receives Debian's security updates (Trivy found 926 fixable
 # vulnerabilities in it on 2026-11-28). CI and development stay on the Ruby of .ruby-version.
-FROM ruby:4.0.10@sha256:810d9fa40a86d5673ca5850f071805b4ca1c2a9838a603cbe07f43bc288c0f53
+FROM ruby:4.0.10@sha256:d5115d88dd8b35eaea515d02f12c29aba5d2c4db287016914201b2f008a76476
 
 # BUNDLE_PATH keeps gems inside the project tree; CI=true turns on the 100% coverage gate.
 ENV LANG=C.UTF-8 \
