@@ -35,8 +35,8 @@ does each one cost", not "how many requests per second".
 
 ### Strict Requirements
 
-- **Ruby 3.3 or newer** (the gemspec requires `>= 3.3`). CI runs the suite on 3.3.13, 3.4.12 and 4.0.9; development
-  uses 4.0.9 (`.ruby-version`).
+- **Ruby 3.3 or newer** (the gemspec requires `>= 3.3`). CI runs the suite on 3.3.13, 3.4.12 and 4.0.10; development
+  uses 4.0.10 (`.ruby-version`).
 - **Runtime gems**: `async`, `async-http`, `falcon`, `rack`, `rackup`, `sorbet-runtime`.
 - The harness reads process statistics from `/proc` on Linux and from `ps` and `lsof` elsewhere (macOS).
 
@@ -505,7 +505,7 @@ full rules.
 
 ### Docker
 
-A `Dockerfile` (the `ruby:4.0.9` image, pinned by digest) and `docker-compose.yml` run the gates on Linux, including
+A `Dockerfile` (the `ruby:4.0.10` image, pinned by digest) and `docker-compose.yml` run the gates on Linux, including
 the `/proc` resource-monitoring paths that macOS does not have:
 
 ```bash
