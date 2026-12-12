@@ -14,13 +14,12 @@ ENV LANG=C.UTF-8 \
 
 WORKDIR /app
 
-# The base image ships zstd 1.5.7+dfsg-1 and shadow (passwd, login.defs) 1:4.17.4-2. Debian's security updates
-# fix CVE-2026-124851 and CVE-2026-135901, which the Trivy scan rejects; this layer can go once the official image
-# is rebuilt on them (the Docker workflow and Dependabot's base-image updates show when).
+# The base image is built weekly at best, and Debian's security updates (imagemagick, zstd, shadow and
+# many more) land in between: the Trivy scan of the Docker workflow rejects every fixable vulnerability, 1,489 of
+# them on 2026-12-12 even with the newest 4.0.10 digest. Upgrading the installed packages is the only fix that does
+# not need a pin per package; this layer can go once the official image is rebuilt on the updates.
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends --only-upgrade \
-    libzstd1=1.5.7+dfsg-1+deb13u1 libzstd-dev=1.5.7+dfsg-1+deb13u1 \
-    login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
+  && apt-get upgrade --yes --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies in a cacheable layer keyed only on the gem manifests, so editing
